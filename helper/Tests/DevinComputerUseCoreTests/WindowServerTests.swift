@@ -29,7 +29,7 @@ final class WindowServerTests: XCTestCase {
             entry(1, title: "Main", 20, 50, 1000, 900),
             entry(8, 100, 100, 200, 200),                  // behind the target
         ]
-        XCTAssertEqual(WindowServer.windowWithOverlays(1, in: entries), [1, 6, 5])
+        XCTAssertEqual(WindowServer.windowWithOverlays(1, in: entries), [5, 6, 1])
         XCTAssertEqual(WindowServer.windowWithOverlays(42, in: entries), [42])
     }
 

@@ -468,7 +468,8 @@ enum WindowServer {
 
     /// `windowId` plus the same app's windows drawn in front of it inside its
     /// bounds: menus, popups and autofill dropdowns are separate windows that
-    /// a single-window capture leaves out. Back to front, for compositing.
+    /// a single-window capture leaves out. Front to back, as the window server
+    /// lists them.
     static func windowWithOverlays(_ windowId: CGWindowID, in entries: [Entry]) -> [CGWindowID] {
         guard let index = entries.firstIndex(where: { $0.id == windowId }) else { return [windowId] }
         let target = entries[index]
@@ -479,6 +480,6 @@ enum WindowServer {
                 && entry.bounds.height <= target.bounds.height
                 && entry.bounds.size != target.bounds.size
         }
-        return [windowId] + overlays.reversed().map(\.id)
+        return overlays.map(\.id) + [windowId]
     }
 }
