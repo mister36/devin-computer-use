@@ -275,6 +275,8 @@ final class RequestHandler {
                 "version": .string("0.1.0"),
                 "accessibility": .bool(Screenshot.accessibilityGranted()),
                 "screenRecording": .bool(Screenshot.screenRecordingGranted()),
+                "screenLocked": .bool(Screenshot.screenLocked()),
+                "displayAsleep": .bool(Screenshot.displayAsleep()),
             ]
         case "list_apps":
             return try listApps()
@@ -400,7 +402,13 @@ final class RequestHandler {
            let shot = Screenshot.captureWindow(info.id, windowBounds: info.bounds) {
             result["screenshot"] = .object(shot)
         }
-        _ = window
+        if CFEqual(window, app.element) {
+            var why = "Accessibility reported no windows for \(app.name); the element tree is limited to the menu bar"
+            why += info.id != 0 ? " and the screenshot is of its front on-screen window." : "."
+            if Screenshot.screenLocked() { why += " The screen is locked." }
+            if Screenshot.displayAsleep() { why += " The display is asleep." }
+            result["warning"] = .string(why)
+        }
         return result
     }
 
@@ -419,21 +427,8 @@ final class RequestHandler {
         guard let x = param(request, "x")?.doubleValue, let y = param(request, "y")?.doubleValue else {
             throw HelperException("bad_request", "click/scroll needs elementId or x,y.")
         }
-        let origin = reader.windowOrigin(frontWindow(app: app))
+        let origin = reader.frontWindowOrigin(app: app)
         return (CGPoint(x: origin.x + x, y: origin.y + y), nil)
-    }
-
-    private func frontWindow(app: ResolvedApp) -> AXUIElement {
-        var value: AnyObject?
-        if AXUIElementCopyAttributeValue(app.element, kAXFocusedWindowAttribute as CFString, &value) == .success,
-           let window = value {
-            return (window as! AXUIElement)
-        }
-        if AXUIElementCopyAttributeValue(app.element, kAXWindowsAttribute as CFString, &value) == .success,
-           let windows = value as? [AXUIElement], let first = windows.first {
-            return first
-        }
-        return app.element
     }
 
     private func doClick(app: ResolvedApp, request: HelperRequest) throws {
@@ -486,7 +481,7 @@ final class RequestHandler {
               let tx = to["x"]?.doubleValue, let ty = to["y"]?.doubleValue else {
             throw HelperException("bad_request", "drag needs from:{x,y} and to:{x,y}.")
         }
-        let origin = reader.windowOrigin(frontWindow(app: app))
+        let origin = reader.frontWindowOrigin(app: app)
         Input.drag(pid: app.pid,
                    from: CGPoint(x: origin.x + fx, y: origin.y + fy),
                    to: CGPoint(x: origin.x + tx, y: origin.y + ty))

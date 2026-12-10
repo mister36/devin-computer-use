@@ -94,7 +94,8 @@ export function createTools(client, {
     const previous = previousTrees.get(app);
     const diffAgainst = fullTree || !previous ? null : previous;
     rememberState(app, state);
-    const content = [{ type: "text", text: formatTree(state, { diffAgainst }) }];
+    const tree = formatTree(state, { diffAgainst });
+    const content = [{ type: "text", text: state?.warning ? `${tree}\nwarning: ${state.warning}` : tree }];
     if (state?.screenshot?.png) {
       content.push({ type: "image", data: state.screenshot.png, mimeType: "image/png" });
     }

@@ -13,6 +13,16 @@ enum Screenshot {
         CGPreflightScreenCaptureAccess()
     }
 
+    /// The session's lock flag; AX reports no windows behind the lock screen.
+    static func screenLocked() -> Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return session["CGSSessionScreenIsLocked"] as? Bool ?? false
+    }
+
+    static func displayAsleep() -> Bool {
+        CGDisplayIsAsleep(CGMainDisplayID()) != 0
+    }
+
     private static var requestedScreenRecording = false
 
     /// Prompts the system Screen Recording dialog once per launch. Returns
@@ -36,10 +46,14 @@ enum Screenshot {
         return AXIsProcessTrustedWithOptions(options)
     }
 
-    /// Capture a window by CGWindowID, downscale the long edge to <= 1280 px,
-    /// return PNG base64 plus dimensions and scale (png px per window point).
+    /// Capture a window by CGWindowID together with the same app's popups in
+    /// front of it (menus, autofill dropdowns), downscale the long edge to
+    /// <= 1280 px, return PNG base64 plus dimensions and scale (png px per
+    /// window point).
     static func captureWindow(_ windowId: CGWindowID, windowBounds: CGRect) -> [String: JSONValue]? {
-        guard let image = CGWindowListCreateImage(
+        guard windowId != 0 else { return nil }
+        let ids = WindowServer.windowWithOverlays(windowId, in: WindowServer.onScreen())
+        guard let image = composite(ids, bounds: windowBounds) ?? CGWindowListCreateImage(
             .null,
             .optionIncludingWindow,
             windowId,
@@ -71,6 +85,13 @@ enum Screenshot {
             "height": .number(Double(scaled.height)),
             "scale": .number(scale),
         ]
+    }
+
+    private static func composite(_ ids: [CGWindowID], bounds: CGRect) -> CGImage? {
+        guard ids.count > 1, bounds.width > 0, bounds.height > 0 else { return nil }
+        var values: [UnsafeRawPointer?] = ids.map { UnsafeRawPointer(bitPattern: UInt($0)) }
+        guard let array = CFArrayCreate(kCFAllocatorDefault, &values, values.count, nil) else { return nil }
+        return CGImage(windowListFromArrayScreenBounds: bounds, windowArray: array, imageOption: [.bestResolution])
     }
 
     private static func resize(_ image: CGImage, width: Int, height: Int) -> CGImage? {
