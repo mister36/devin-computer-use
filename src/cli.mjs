@@ -224,6 +224,9 @@ async function doctor({ project }) {
     add(true, "Helper socket", `${socket} (version ${pong?.version ?? "?"})`);
     add(Boolean(pong?.accessibility), "Accessibility permission", pong?.accessibility ? "granted" : "not granted");
     add(Boolean(pong?.screenRecording), "Screen Recording permission", pong?.screenRecording ? "granted" : "not granted");
+    const asleep = pong?.screenLocked || pong?.displayAsleep;
+    add(!asleep, "Screen awake and unlocked",
+      asleep ? `${pong?.screenLocked ? "locked" : "display asleep"}: apps report no windows to Accessibility` : "yes", { warn: true });
   } catch (error) {
     add(false, "Helper socket", `${socket}: ${error.message}`);
   }

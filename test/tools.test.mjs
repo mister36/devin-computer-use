@@ -105,3 +105,12 @@ test("wait caps at 10000 ms", async () => {
   assert.equal(result.content[0].text, "waited 10000 ms");
   assert.deepEqual(slept, [10_000]);
 });
+
+test("a helper warning is appended to the observation text", async () => {
+  const state = { ...stateFor(), warning: "Accessibility reported no windows for Notes." };
+  const client = fakeClient({ get_app_state: () => state });
+  const tools = createTools(client, { settleMs: 0 });
+  const result = await tool(tools, "get_app_state").handler({ app: "Notes" });
+  assert.match(result.content[0].text, /\nwarning: Accessibility reported no windows for Notes\.$/);
+  assert.equal(result.content[1].type, "image");
+});

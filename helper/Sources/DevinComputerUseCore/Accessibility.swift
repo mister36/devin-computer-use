@@ -201,13 +201,25 @@ final class TreeReader {
     func flatten(app: ResolvedApp, windowId: CGWindowID?, maxNodes: Int, maxDepth: Int)
         -> (window: AXUIElement, windowInfo: (id: CGWindowID, title: String, bounds: CGRect), elements: [FlatElement], truncated: Bool)
     {
-        let window: AXUIElement
+        let axWindow: AXUIElement?
         if let windowId {
-            window = findWindow(app: app, cgWindowId: windowId) ?? frontWindow(app: app)
+            axWindow = findWindow(app: app, cgWindowId: windowId) ?? frontWindow(app: app)
         } else {
-            window = frontWindow(app: app)
+            axWindow = frontWindow(app: app)
         }
-        let info = windowInfo(app: app, window: window)
+        // AX can report no windows at all for an app whose windows are on
+        // screen; fall back to the window server so the observation still
+        // targets (and screenshots) the real front window.
+        let window = axWindow ?? app.element
+        let info: (id: CGWindowID, title: String, bounds: CGRect)
+        let axInfo = axWindow.map { windowInfo(app: app, window: $0) }
+        if let axInfo, axInfo.id != 0 {
+            info = axInfo
+        } else if let cgInfo = WindowServer.window(pid: app.pid, id: windowId) ?? WindowServer.frontWindow(pid: app.pid) {
+            info = cgInfo
+        } else {
+            info = windowInfo(app: app, window: window)
+        }
         let windowOrigin = info.bounds.origin
 
         // If the app exposes a web area anywhere, make sure enhanced UI is on.
@@ -250,14 +262,14 @@ final class TreeReader {
                 emit(element, depth: depth)
             }
             let childDepth = collapse ? depth : depth + 1
-            for child in children(element) {
+            for child in children(element) where !isApplication(child) {
                 walk(child, depth: childDepth)
             }
         }
 
         // Emit the window itself as a node, then walk children.
         emit(window, depth: 0)
-        for child in children(window) {
+        for child in children(window) where !isApplication(child) {
             walk(child, depth: 1)
         }
 
@@ -265,17 +277,34 @@ final class TreeReader {
         return (window, info, elements, truncated)
     }
 
-    private func frontWindow(app: ResolvedApp) -> AXUIElement {
+    func frontWindow(app: ResolvedApp) -> AXUIElement? {
         var value: AnyObject?
-        if AXUIElementCopyAttributeValue(app.element, kAXFocusedWindowAttribute as CFString, &value) == .success,
-           let focused = value {
-            return (focused as! AXUIElement)
+        for attribute in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+            if AXUIElementCopyAttributeValue(app.element, attribute as CFString, &value) == .success,
+               let found = value, CFGetTypeID(found) == AXUIElementGetTypeID() {
+                return (found as! AXUIElement)
+            }
         }
         if AXUIElementCopyAttributeValue(app.element, kAXWindowsAttribute as CFString, &value) == .success,
            let windows = value as? [AXUIElement], let first = windows.first {
             return first
         }
-        return app.element
+        return nil
+    }
+
+    /// Screen origin of the app's front window: AX when it reports one,
+    /// otherwise the window server's front window for the pid.
+    func frontWindowOrigin(app: ResolvedApp) -> CGPoint {
+        if let window = frontWindow(app: app) {
+            return windowOrigin(window)
+        }
+        return WindowServer.frontWindow(pid: app.pid)?.bounds.origin ?? .zero
+    }
+
+    /// An app element listed among its own children makes the walk recurse
+    /// through the menu bar until maxDepth.
+    private func isApplication(_ element: AXUIElement) -> Bool {
+        stringAttr(element, kAXRoleAttribute) == (kAXApplicationRole as String)
     }
 
     private func findWindow(app: ResolvedApp, cgWindowId: CGWindowID) -> AXUIElement? {
@@ -386,5 +415,70 @@ final class TreeReader {
             AXValueGetValue((posValue as! AXValue), .cgPoint, &origin)
         }
         return origin
+    }
+}
+
+/// Window lookups through the window server (CGWindowList), which keeps
+/// working when the accessibility API reports no windows for an app.
+enum WindowServer {
+    struct Entry {
+        let id: CGWindowID
+        let pid: pid_t
+        let layer: Int
+        let title: String
+        let bounds: CGRect
+    }
+
+    /// On-screen windows, front to back.
+    static func onScreen() -> [Entry] {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
+            return []
+        }
+        return list.compactMap { info in
+            guard let id = info[kCGWindowNumber as String] as? UInt32,
+                  let pid = info[kCGWindowOwnerPID as String] as? Int32,
+                  let rect = info[kCGWindowBounds as String] as? [String: CGFloat] else { return nil }
+            if let alpha = info[kCGWindowAlpha as String] as? Double, alpha <= 0 { return nil }
+            return Entry(
+                id: id, pid: pid,
+                layer: info[kCGWindowLayer as String] as? Int ?? 0,
+                title: info[kCGWindowName as String] as? String ?? "",
+                bounds: CGRect(x: rect["X"] ?? 0, y: rect["Y"] ?? 0,
+                               width: rect["Width"] ?? 0, height: rect["Height"] ?? 0))
+        }
+    }
+
+    /// Frontmost normal-level window of `pid` big enough to be a real window
+    /// (skips tooltips, popups and status items).
+    static func frontWindow(pid: pid_t) -> (id: CGWindowID, title: String, bounds: CGRect)? {
+        frontWindow(pid: pid, in: onScreen())
+    }
+
+    static func frontWindow(pid: pid_t, in entries: [Entry]) -> (id: CGWindowID, title: String, bounds: CGRect)? {
+        let own = entries.filter { $0.pid == pid && $0.layer == 0 }
+        let pick = own.first { !$0.title.isEmpty && $0.bounds.width >= 100 && $0.bounds.height >= 100 }
+            ?? own.first { $0.bounds.width >= 100 && $0.bounds.height >= 100 }
+        return pick.map { ($0.id, $0.title, $0.bounds) }
+    }
+
+    static func window(pid: pid_t, id: CGWindowID?) -> (id: CGWindowID, title: String, bounds: CGRect)? {
+        guard let id else { return nil }
+        return onScreen().first { $0.pid == pid && $0.id == id }.map { ($0.id, $0.title, $0.bounds) }
+    }
+
+    /// `windowId` plus the same app's windows drawn in front of it inside its
+    /// bounds: menus, popups and autofill dropdowns are separate windows that
+    /// a single-window capture leaves out. Back to front, for compositing.
+    static func windowWithOverlays(_ windowId: CGWindowID, in entries: [Entry]) -> [CGWindowID] {
+        guard let index = entries.firstIndex(where: { $0.id == windowId }) else { return [windowId] }
+        let target = entries[index]
+        let overlays = entries[..<index].filter { entry in
+            guard entry.pid == target.pid, entry.bounds.intersects(target.bounds) else { return false }
+            if entry.layer != 0 { return true }
+            return entry.bounds.width <= target.bounds.width
+                && entry.bounds.height <= target.bounds.height
+                && entry.bounds.size != target.bounds.size
+        }
+        return [windowId] + overlays.reversed().map(\.id)
     }
 }
