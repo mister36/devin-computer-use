@@ -154,9 +154,18 @@ async function browser() {
     notes.push(`browser_start_task: ${start.error}`);
     return;
   }
-  const task = JSON.parse(textOf(start));
+  let task = JSON.parse(textOf(start));
+  if (task.status === "pending") {
+    console.error("Approve the \"Benchmark (read-only)\" task in the Devin Browser Tasks extension (waiting 60 s)…");
+    for (let i = 0; i < 30 && task.status === "pending"; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      const status = await timed(client, "browser_task_status", { taskId: task.taskId });
+      task = status.error ? task : JSON.parse(textOf(status));
+    }
+  }
   if (task.status !== "active") {
-    notes.push(`browser task is ${task.status}; approve it in the extension and re-run.`);
+    notes.push(`browser task is ${task.status}; the browser section was skipped.`);
+    await timed(client, "browser_end_task", { taskId: task.taskId });
     return;
   }
   const taskId = task.taskId;
