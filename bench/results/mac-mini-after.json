@@ -1,0 +1,41 @@
+{
+  "url": "https://mac.achebe.me/mcp",
+  "at": "2026-12-12T22:06:34.793Z",
+  "feedUrl": "https://news.ycombinator.com/",
+  "apps": [
+    "Google Chrome",
+    "Finder"
+  ],
+  "metrics": {
+    "google_chrome.tree_ms": 181.7649060000001,
+    "google_chrome.tree_chars": 1459,
+    "google_chrome.tree_elements": 28,
+    "google_chrome.menu_lines": 0,
+    "google_chrome.tree_plus_screenshot_ms": 263.4295440000001,
+    "google_chrome.screenshot_base64_chars": 95008,
+    "finder.tree_ms": 433.215013,
+    "finder.tree_chars": 3515,
+    "finder.tree_elements": 134,
+    "finder.menu_lines": 0,
+    "finder.tree_plus_screenshot_ms": 500.94260099999974,
+    "finder.screenshot_base64_chars": 54208,
+    "contention.calls": 6,
+    "contention.wall_ms": 595.1502830000004,
+    "contention.slowest_call_ms": 594.9842799999997,
+    "contention.errors": 0,
+    "browser.start_task_ms": 823.6836990000002,
+    "browser.screenshot_loop_calls": 6,
+    "browser.screenshot_loop_ms": 10193.152931999997,
+    "browser.screenshot_loop_chars": 1619474,
+    "browser.extract_calls": 1,
+    "browser.extract_ms": 551.378260999998,
+    "browser.extract_chars": 11162,
+    "browser.extract_items": 30,
+    "browser.extract_scrolls": 1,
+    "browser.multitab_calls": 4,
+    "browser.multitab_wall_ms": 1085.811582000002,
+    "browser.multitab_second_tab_first_result_ms": 699.8910420000029,
+    "browser.multitab_errors": 0
+  },
+  "notes": []
+}
