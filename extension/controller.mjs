@@ -229,12 +229,22 @@ export function pageExtractor(maxItems, maxText) {
 
   // The feed may scroll inside a panel rather than the document.
   const root = document.scrollingElement || document.documentElement;
-  let scroller = root;
-  for (let el = nodes[0]?.parentElement; el && el !== document.body && el !== root; el = el.parentElement) {
-    if (/auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 1) {
-      scroller = el;
-      break;
+  // Items can sit in several scrollers (a sidebar and the main feed); follow
+  // the one that holds the most.
+  const counts = new Map();
+  for (const node of nodes) {
+    let owner = root;
+    for (let el = node.parentElement; el && el !== document.body && el !== root; el = el.parentElement) {
+      if (/auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 1) {
+        owner = el;
+        break;
+      }
     }
+    counts.set(owner, (counts.get(owner) || 0) + 1);
+  }
+  let scroller = root;
+  for (const [owner, count] of counts) {
+    if (count > (counts.get(scroller) || 0)) scroller = owner;
   }
   const panel = scroller === root ? null : scroller.getBoundingClientRect();
   const height = panel ? scroller.clientHeight : window.innerHeight;
