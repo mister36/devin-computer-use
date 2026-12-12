@@ -48,8 +48,16 @@ if (args[0] === "--compare") {
 }
 
 const url = process.env.MCP_URL || "https://mac.achebe.me/mcp";
-const rawAuth = process.env.MCP_AUTH || process.env.MCP_IMESSAGE_AUTH || "";
+const rawAuth = process.env.MCP_AUTH || "";
 const auth = !rawAuth || /^bearer /i.test(rawAuth) ? rawAuth : `Bearer ${rawAuth}`;
+{
+  const target = new URL(url);
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(target.hostname);
+  if (auth && target.protocol !== "https:" && !local) {
+    console.error("Refusing to send MCP_AUTH over plain http to a remote host.");
+    process.exit(1);
+  }
+}
 const feedUrl = flag("--feed-url", "https://news.ycombinator.com/");
 const apps = flag("--apps", "Google Chrome,Finder").split(",");
 const scrolls = Number(flag("--scrolls", "5"));
