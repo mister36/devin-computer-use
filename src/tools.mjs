@@ -100,6 +100,7 @@ export function createTools(client, {
   void now;
   const previousTrees = new Map(); // app string -> last get_app_state result
   const lastScale = new Map(); // app string -> screenshot px per window point
+  const lastMenuBar = new Map(); // app string -> whether the last tree included the menu bar
 
   const scaleFor = (app) => lastScale.get(app) ?? 1;
 
@@ -130,9 +131,13 @@ export function createTools(client, {
     return state;
   }
 
-  function stateContent(app, state, { fullTree = false } = {}) {
+  function stateContent(app, state, { fullTree = false, menuBar = false } = {}) {
     const previous = previousTrees.get(app);
-    const diffAgainst = fullTree || !previous ? null : previous;
+    // Element ids are renumbered when the menu bar comes or goes, and a diff
+    // does not show id-only changes, so send the full tree across that switch.
+    const sameShape = (lastMenuBar.get(app) ?? false) === menuBar;
+    lastMenuBar.set(app, menuBar);
+    const diffAgainst = fullTree || !previous || !sameShape ? null : previous;
     rememberState(app, state);
     const tree = formatTree(state, { diffAgainst });
     const content = [{ type: "text", text: state?.warning ? `${tree}\nwarning: ${state.warning}` : tree }];
@@ -174,7 +179,7 @@ export function createTools(client, {
   async function getAppState({ app, fullTree = false, screenshot = true, menuBar = false }) {
     try {
       const state = await requestState(client, { app, screenshot, ...(menuBar ? { menuBar } : {}) });
-      return stateContent(app, menuBar ? state : stripMenuBar(state), { fullTree });
+      return stateContent(app, menuBar ? state : stripMenuBar(state), { fullTree, menuBar });
     } catch (error) {
       if (error instanceof HelperError) {
         return textResult(describeError(error, app), { isError: true });

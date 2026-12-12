@@ -161,3 +161,13 @@ test("overlapping identical observations share one helper request", async () => 
   await tool(tools, "get_app_state").handler({ app: "Notes" });
   assert.equal(client.calls.length, 3);
 });
+
+test("switching menuBar on or off returns a full tree, not a diff", async () => {
+  const client = fakeClient({ get_app_state: () => stateFor() });
+  const tools = createTools(client, { settleMs: 0 });
+  const state = tool(tools, "get_app_state");
+  assert.match((await state.handler({ app: "Notes" })).content[0].text, /full\)/);
+  assert.match((await state.handler({ app: "Notes" })).content[0].text, /diff\)/);
+  assert.match((await state.handler({ app: "Notes", menuBar: true })).content[0].text, /full\)/);
+  assert.match((await state.handler({ app: "Notes" })).content[0].text, /full\)/);
+});
