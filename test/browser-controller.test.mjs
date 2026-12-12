@@ -996,6 +996,7 @@ test("a call that waited too long in its tab queue fails with busy and never run
   hold = true;
   const first = controller.request(SESSION_A, "browser_state", { taskId, tabId });
   const late = rejects(controller.request(SESSION_A, "browser_state", { taskId, tabId }), "busy");
+  await new Promise((resolve) => setImmediate(resolve));
   clock = 500;
   release();
   assert.equal((await first).tabId, tabId);
