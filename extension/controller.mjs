@@ -227,15 +227,26 @@ export function pageExtractor(maxItems, maxText) {
     items.push(item);
   }
 
-  const scroller = document.scrollingElement || document.documentElement;
+  // The feed may scroll inside a panel rather than the document.
+  const root = document.scrollingElement || document.documentElement;
+  let scroller = root;
+  for (let el = nodes[0]?.parentElement; el && el !== document.body && el !== root; el = el.parentElement) {
+    if (/auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 1) {
+      scroller = el;
+      break;
+    }
+  }
+  const panel = scroller === root ? null : scroller.getBoundingClientRect();
+  const height = panel ? scroller.clientHeight : window.innerHeight;
   const main = document.querySelector('main, [role="main"]') || document.body;
   return {
     title: document.title,
     items,
     text: items.length ? "" : cut(textOf(main), 4000),
     scrollY: Math.round(scroller.scrollTop),
-    viewportHeight: Math.round(window.innerHeight * 0.9),
-    atEnd: scroller.scrollTop + window.innerHeight >= scroller.scrollHeight - 4,
+    viewportHeight: Math.round(height * 0.9),
+    scrollPoint: panel ? [Math.round(panel.left + panel.width / 2), Math.round(panel.top + panel.height / 2)] : null,
+    atEnd: scroller.scrollTop + height >= scroller.scrollHeight - 4,
   };
 }
 
@@ -1108,7 +1119,8 @@ export class BrowserController {
         break;
       }
       record.observation = null;
-      await this.#evaluate(task, record, pageScroll, [null, null, 0, Math.round(page.viewportHeight || 800)]);
+      const [x, y] = Array.isArray(page.scrollPoint) ? page.scrollPoint : [null, null];
+      await this.#evaluate(task, record, pageScroll, [x, y, 0, Math.round(page.viewportHeight || 800)]);
       scrolled += 1;
       await this.#sleep(EXTRACT_SETTLE_MS);
       if (record.epoch !== epoch) {
