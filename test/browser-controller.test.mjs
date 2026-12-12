@@ -851,3 +851,156 @@ test("group mutated during a deferred attach revokes, detaches, and skips Page.e
   assert.equal(fx.attached.has(newTab.id), false);
   assert.ok(!fx.sent.some((c) => c.method === "Page.enable" && c.tabId === newTab.id));
 });
+
+test("browser_extract collects deduplicated items across scrolls without a screenshot", async () => {
+  const fx = fakeChrome();
+  const pages = [
+    { title: "Feed", items: [{ text: "one", links: [{ href: "https://x.example/1" }] }, { text: "two" }], text: "", scrollY: 0, atEnd: false, viewportHeight: 700 },
+    { title: "Feed", items: [{ text: "two" }, { text: "three" }], text: "", scrollY: 700, atEnd: true, viewportHeight: 700 },
+  ];
+  const originalSend = fx.chrome.debugger.sendCommand;
+  let extracts = 0;
+  fx.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Runtime.evaluate" && params.expression.includes("pageExtractor")) {
+      fx.sent.push({ tabId: target.tabId, method, params });
+      return { result: { value: pages[extracts++] } };
+    }
+    return originalSend(target, method, params);
+  };
+  const controller = new BrowserController(fx.chrome, { sleep: async () => {} });
+  const { taskId, tabId } = await activeTask(controller);
+  fx.sent.length = 0;
+  const result = await controller.request(SESSION_A, "browser_extract", { taskId, tabId, scrolls: 5 });
+  assert.deepEqual(result.items.map((item) => item.text), ["one", "two", "three"]);
+  assert.equal(result.scrolls, 1);
+  assert.equal(result.atEnd, true);
+  assert.equal(result.text, undefined);
+  const methods = fx.sent.map((entry) => entry.method);
+  assert.ok(!methods.includes("Page.captureScreenshot"));
+  assert.ok(!methods.includes("Accessibility.getFullAXTree"));
+  assert.ok(fx.sent.some((entry) => entry.params?.expression?.includes("pageScroll")));
+  await rejects(controller.request(SESSION_A, "browser_extract", { taskId, tabId, scrolls: 99 }), "invalid_params");
+  await rejects(controller.request(SESSION_B, "browser_extract", { taskId, tabId }), "not_found");
+});
+
+test("a slow call on one tab does not block another tab", async () => {
+  const fx = fakeChrome();
+  const originalSend = fx.chrome.debugger.sendCommand;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let slowTab = null;
+  fx.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (target.tabId === slowTab && method === "Page.getLayoutMetrics") {
+      await gate;
+    }
+    return originalSend(target, method, params);
+  };
+  const controller = new BrowserController(fx.chrome, { sleep: async () => {} });
+  const { taskId, tabId } = await activeTask(controller);
+  const second = await controller.request(SESSION_A, "browser_open_tab", { taskId, url: "https://example.com/two" });
+  slowTab = tabId;
+  let slowDone = false;
+  const slow = controller.request(SESSION_A, "browser_state", { taskId, tabId }).then((state) => {
+    slowDone = true;
+    return state;
+  });
+  const fast = await controller.request(SESSION_A, "browser_state", { taskId, tabId: second.tabId });
+  assert.equal(fast.tabId, second.tabId);
+  const status = await controller.request(SESSION_A, "browser_task_status", { taskId });
+  assert.equal(status.status, "active");
+  assert.equal(slowDone, false);
+  release();
+  assert.equal((await slow).tabId, tabId);
+});
+
+test("calls on the same tab stay ordered and overflow fails fast with busy", async () => {
+  const fx = fakeChrome();
+  const originalSend = fx.chrome.debugger.sendCommand;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let hold = false;
+  fx.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (hold && method === "Page.getLayoutMetrics") {
+      await gate;
+    }
+    return originalSend(target, method, params);
+  };
+  const controller = new BrowserController(fx.chrome, { sleep: async () => {} });
+  const { taskId, tabId } = await activeTask(controller);
+  hold = true;
+  const queued = Array.from({ length: 16 }, () => controller.request(SESSION_A, "browser_state", { taskId, tabId }));
+  await rejects(controller.request(SESSION_A, "browser_state", { taskId, tabId }), "busy");
+  release();
+  const states = await Promise.all(queued);
+  assert.equal(new Set(states.map((state) => state.observationId)).size, 16);
+  const after = await controller.request(SESSION_A, "browser_state", { taskId, tabId });
+  assert.equal(after.tabId, tabId);
+});
+
+test("a wheel event Chrome never acknowledges falls back to a page scroll", async () => {
+  const fx = fakeChrome();
+  const originalSend = fx.chrome.debugger.sendCommand;
+  fx.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Input.dispatchMouseEvent" && params.type === "mouseWheel") {
+      return new Promise(() => {});
+    }
+    return originalSend(target, method, params);
+  };
+  const controller = new BrowserController(fx.chrome, { sleep: async () => {}, wheelAckMs: 10 });
+  const { taskId, tabId } = await activeTask(controller);
+  const state = await controller.request(SESSION_A, "browser_state", { taskId, tabId });
+  const scrolled = await controller.request(SESSION_A, "browser_scroll", {
+    taskId, tabId, observationId: state.observationId, x: 10, y: 10, deltaX: 0, deltaY: 300,
+  });
+  assert.ok(scrolled.observationId);
+  const fallback = fx.sent.find((entry) => entry.method === "Runtime.evaluate");
+  assert.match(fallback.params.expression, /pageScroll/);
+  assert.match(fallback.params.expression, /\(10,10,0,300\)$/);
+});
+
+test("a debugger command that hangs fails with command_timeout and keeps the task", async () => {
+  const fx = fakeChrome();
+  const originalSend = fx.chrome.debugger.sendCommand;
+  let hang = false;
+  fx.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (hang && method === "Accessibility.getFullAXTree") {
+      return new Promise(() => {});
+    }
+    return originalSend(target, method, params);
+  };
+  const controller = new BrowserController(fx.chrome, { sleep: async () => {}, commandTimeoutMs: 10 });
+  const { taskId, tabId } = await activeTask(controller);
+  hang = true;
+  await rejects(controller.request(SESSION_A, "browser_state", { taskId, tabId }), "command_timeout");
+  hang = false;
+  const state = await controller.request(SESSION_A, "browser_state", { taskId, tabId });
+  assert.equal(state.tabId, tabId);
+});
+
+test("a call that waited too long in its tab queue fails with busy and never runs", async () => {
+  const fx = fakeChrome();
+  const originalSend = fx.chrome.debugger.sendCommand;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let hold = false;
+  fx.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (hold && method === "Page.getLayoutMetrics") {
+      hold = false;
+      await gate;
+    }
+    return originalSend(target, method, params);
+  };
+  let clock = 0;
+  const controller = new BrowserController(fx.chrome, { sleep: async () => {}, now: () => clock, maxQueueWaitMs: 100 });
+  const { taskId, tabId } = await activeTask(controller);
+  hold = true;
+  const first = controller.request(SESSION_A, "browser_state", { taskId, tabId });
+  const late = rejects(controller.request(SESSION_A, "browser_state", { taskId, tabId }), "busy");
+  await new Promise((resolve) => setImmediate(resolve));
+  clock = 500;
+  release();
+  assert.equal((await first).tabId, tabId);
+  await late;
+  const after = await controller.request(SESSION_A, "browser_state", { taskId, tabId });
+  assert.equal(after.tabId, tabId);
+});

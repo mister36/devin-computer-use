@@ -44,7 +44,6 @@ export class BrowserClient {
   #createConnection;
   #nextId = 1;
   #pending = new Map();
-  #queue = Promise.resolve();
   #closed = false;
   #generation = 0;
 
@@ -179,11 +178,10 @@ export class BrowserClient {
     }
   }
 
+  // Requests are sent as they arrive; the extension orders calls per tab, so
+  // a slow call on one tab does not hold up the others.
   request(method, params = {}, { timeout = DEFAULT_TIMEOUT_MS } = {}) {
-    const generation = this.#generation;
-    const run = this.#queue.then(() => this.#request(method, params, { timeout, generation }));
-    this.#queue = run.then(() => {}, () => {});
-    return run;
+    return this.#request(method, params, { timeout, generation: this.#generation });
   }
 
   async #request(method, params, { timeout, generation }) {

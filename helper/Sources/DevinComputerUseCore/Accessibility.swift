@@ -60,6 +60,10 @@ enum AX {
         }
     }
 
+    static func isMenuBar(rawRole: String?) -> Bool {
+        rawRole == "AXMenuBar"
+    }
+
     static func isCollapsible(role: String, label: String?, value: String?) -> Bool {
         // Purely structural nodes with no label/value are collapsed; children
         // are promoted.
@@ -198,7 +202,7 @@ final class TreeReader {
     /// Flatten the AX tree of `app`'s frontmost (or requested) window into
     /// FlatElements with window-relative bounds. Returns elements plus the
     /// window info and a truncated flag.
-    func flatten(app: ResolvedApp, windowId: CGWindowID?, maxNodes: Int, maxDepth: Int)
+    func flatten(app: ResolvedApp, windowId: CGWindowID?, maxNodes: Int, maxDepth: Int, includeMenuBar: Bool = false)
         -> (window: AXUIElement, windowInfo: (id: CGWindowID, title: String, bounds: CGRect), elements: [FlatElement], truncated: Bool)
     {
         let axWindow: AXUIElement?
@@ -267,9 +271,13 @@ final class TreeReader {
             }
         }
 
-        // Emit the window itself as a node, then walk children.
+        // Emit the window itself as a node, then walk children. When AX
+        // reports no window the root is the app element, whose menu bar is
+        // hundreds of nodes that crowd out everything else; skip it unless
+        // asked for.
         emit(window, depth: 0)
         for child in children(window) where !isApplication(child) {
+            if !includeMenuBar, AX.isMenuBar(rawRole: stringAttr(child, kAXRoleAttribute)) { continue }
             walk(child, depth: 1)
         }
 

@@ -52,6 +52,46 @@ function describeError(error, app) {
   }
 }
 
+// When Accessibility reports no window the tree is rooted at the application
+// and its menu bar (hundreds of items) drowns everything else. Older helpers
+// still send it, so drop it here too.
+export function stripMenuBar(state) {
+  const elements = state?.elements;
+  if (!Array.isArray(elements) || elements[0]?.role !== "application") {
+    return state;
+  }
+  const kept = [];
+  let skipping = false;
+  for (const element of elements) {
+    if ((element.depth ?? 0) <= 1) {
+      skipping = element.depth === 1 && element.role === "menu";
+    }
+    if (!skipping) {
+      kept.push(element);
+    }
+  }
+  return kept.length === elements.length ? state : { ...state, elements: kept };
+}
+
+// Overlapping identical observations share one helper round trip: the helper
+// answers one request at a time, so duplicates would only queue behind it.
+const inflightStates = new WeakMap();
+
+function requestState(client, params) {
+  let pending = inflightStates.get(client);
+  if (!pending) {
+    pending = new Map();
+    inflightStates.set(client, pending);
+  }
+  const key = JSON.stringify(params);
+  let request = pending.get(key);
+  if (!request) {
+    request = client.request("get_app_state", params).finally(() => pending.delete(key));
+    pending.set(key, request);
+  }
+  return request;
+}
+
 export function createTools(client, {
   settleMs = 300,
   now = () => Date.now(),
@@ -60,6 +100,7 @@ export function createTools(client, {
   void now;
   const previousTrees = new Map(); // app string -> last get_app_state result
   const lastScale = new Map(); // app string -> screenshot px per window point
+  const lastMenuBar = new Map(); // app string -> whether the last tree included the menu bar
 
   const scaleFor = (app) => lastScale.get(app) ?? 1;
 
@@ -90,9 +131,13 @@ export function createTools(client, {
     return state;
   }
 
-  function stateContent(app, state, { fullTree = false } = {}) {
+  function stateContent(app, state, { fullTree = false, menuBar = false } = {}) {
     const previous = previousTrees.get(app);
-    const diffAgainst = fullTree || !previous ? null : previous;
+    // Element ids are renumbered when the menu bar comes or goes, and a diff
+    // does not show id-only changes, so send the full tree across that switch.
+    const sameShape = (lastMenuBar.get(app) ?? false) === menuBar;
+    lastMenuBar.set(app, menuBar);
+    const diffAgainst = fullTree || !previous || !sameShape ? null : previous;
     rememberState(app, state);
     const tree = formatTree(state, { diffAgainst });
     const content = [{ type: "text", text: state?.warning ? `${tree}\nwarning: ${state.warning}` : tree }];
@@ -104,8 +149,8 @@ export function createTools(client, {
 
   async function observe(app, { screenshot = true, fullTree = false } = {}) {
     try {
-      const state = await client.request("get_app_state", { app, screenshot });
-      return stateContent(app, state, { fullTree });
+      const state = await requestState(client, { app, screenshot });
+      return stateContent(app, stripMenuBar(state), { fullTree });
     } catch (error) {
       if (error instanceof HelperError) {
         return textResult(describeError(error, app), { isError: true });
@@ -131,10 +176,10 @@ export function createTools(client, {
     return observe(params.app, { screenshot });
   }
 
-  async function getAppState({ app, fullTree = false, screenshot = true }) {
+  async function getAppState({ app, fullTree = false, screenshot = true, menuBar = false }) {
     try {
-      const state = await client.request("get_app_state", { app, screenshot });
-      return stateContent(app, state, { fullTree });
+      const state = await requestState(client, { app, screenshot, ...(menuBar ? { menuBar } : {}) });
+      return stateContent(app, menuBar ? state : stripMenuBar(state), { fullTree, menuBar });
     } catch (error) {
       if (error instanceof HelperError) {
         return textResult(describeError(error, app), { isError: true });
@@ -175,6 +220,8 @@ export function createTools(client, {
         app: appField,
         fullTree: z.boolean().optional().describe("Return the full tree instead of a diff vs the previous observation."),
         screenshot: z.boolean().optional().describe("Include a window screenshot (default true)."),
+        menuBar: z.boolean().optional()
+          .describe("Include the app's menu bar items when the tree is rooted at the application (default false)."),
       },
       handler: getAppState,
     },

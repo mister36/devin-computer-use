@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { HelperError } from "../src/helper-client.mjs";
-import { createTools } from "../src/tools.mjs";
+import { createTools, stripMenuBar } from "../src/tools.mjs";
 
 const PNG = "aGVsbG8="; // base64 for a tiny fake png payload
 
@@ -113,4 +113,61 @@ test("a helper warning is appended to the observation text", async () => {
   const result = await tool(tools, "get_app_state").handler({ app: "Notes" });
   assert.match(result.content[0].text, /\nwarning: Accessibility reported no windows for Notes\.$/);
   assert.equal(result.content[1].type, "image");
+});
+
+test("get_app_state drops the menu bar of an application-rooted tree unless asked", async () => {
+  const elements = [
+    { id: 1, role: "application", label: "Chrome", depth: 0 },
+    { id: 2, role: "menu", depth: 1 },
+    { id: 3, role: "menuitem", label: "Apple", depth: 2 },
+    { id: 4, role: "menu", depth: 3 },
+    { id: 5, role: "scrollarea", label: "desktop", depth: 1 },
+    { id: 6, role: "menu", label: "context", depth: 2 },
+  ];
+  const client = fakeClient({ get_app_state: () => stateFor(elements) });
+  const tools = createTools(client, { settleMs: 0 });
+  const lean = await tool(tools, "get_app_state").handler({ app: "Chrome", fullTree: true });
+  assert.match(lean.content[0].text, /\(3 elements/);
+  assert.doesNotMatch(lean.content[0].text, /Apple/);
+  assert.match(lean.content[0].text, /\[5\] scrollarea "desktop"/);
+  assert.match(lean.content[0].text, /\[6\] menu "context"/);
+  assert.deepEqual(client.calls[0].params, { app: "Chrome", screenshot: true });
+  const full = await tool(tools, "get_app_state").handler({ app: "Chrome", fullTree: true, menuBar: true });
+  assert.match(full.content[0].text, /\(6 elements/);
+  assert.equal(client.calls[1].params.menuBar, true);
+});
+
+test("window-rooted trees keep their menus", () => {
+  const state = stateFor([
+    { id: 1, role: "window", label: "Win", depth: 0 },
+    { id: 2, role: "menu", depth: 1 },
+  ]);
+  assert.equal(stripMenuBar(state), state);
+});
+
+test("overlapping identical observations share one helper request", async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const client = fakeClient({ get_app_state: async () => { await gate; return stateFor(); } });
+  const tools = createTools(client, { settleMs: 0 });
+  const calls = [1, 2, 3].map(() => tool(tools, "get_app_state").handler({ app: "Notes", fullTree: true }));
+  const other = tool(tools, "get_app_state").handler({ app: "Notes", fullTree: true, screenshot: false });
+  release();
+  const results = await Promise.all([...calls, other]);
+  assert.equal(client.calls.length, 2);
+  for (const result of results) {
+    assert.match(result.content[0].text, /^window: Notes/);
+  }
+  await tool(tools, "get_app_state").handler({ app: "Notes" });
+  assert.equal(client.calls.length, 3);
+});
+
+test("switching menuBar on or off returns a full tree, not a diff", async () => {
+  const client = fakeClient({ get_app_state: () => stateFor() });
+  const tools = createTools(client, { settleMs: 0 });
+  const state = tool(tools, "get_app_state");
+  assert.match((await state.handler({ app: "Notes" })).content[0].text, /full\)/);
+  assert.match((await state.handler({ app: "Notes" })).content[0].text, /diff vs previous/);
+  assert.match((await state.handler({ app: "Notes", menuBar: true })).content[0].text, /full\)/);
+  assert.match((await state.handler({ app: "Notes" })).content[0].text, /full\)/);
 });

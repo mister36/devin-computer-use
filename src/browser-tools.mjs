@@ -50,14 +50,17 @@ function stateResult(state) {
 }
 
 export function createBrowserTools(client) {
-  const call = async (method, params, { state = false } = {}) => {
+  const call = async (method, params, { state = false, compact = false } = {}) => {
     let result;
     try {
       result = await client.request(method, params);
     } catch (error) {
       return errorResult(error);
     }
-    return state ? stateResult(result) : textResult(JSON.stringify(result, null, 2));
+    if (state) {
+      return stateResult(result);
+    }
+    return textResult(compact ? JSON.stringify(result) : JSON.stringify(result, null, 2));
   };
 
   return [
@@ -137,6 +140,23 @@ export function createBrowserTools(client) {
       description: `Navigate a task tab to a new http(s) URL, then return a fresh observation. ${APPROVAL_NOTE}`,
       inputSchema: { taskId, tabId, url },
       handler: (params) => call("browser_navigate", params, { state: true }),
+    },
+    {
+      name: "browser_extract",
+      description: "Read a task tab as structured data in one call: the page's repeated items (feed posts, search results, "
+        + "list rows) with text, links, image and time, optionally scrolling to load more. Much faster and smaller than "
+        + "looping browser_state + browser_scroll; use it to read feeds, timelines, inboxes and result lists, and "
+        + `browser_state only when you need to click or type. Read-only apart from scrolling. ${APPROVAL_NOTE}`,
+      inputSchema: {
+        taskId,
+        tabId,
+        scrolls: z.number().int().min(0).max(20).optional()
+          .describe("How many screens to scroll down while collecting items (default 0: only what is loaded now)."),
+        maxItems: z.number().int().min(1).max(200).optional().describe("Stop after this many items (default 60)."),
+        maxTextLength: z.number().int().min(40).max(2000).optional()
+          .describe("Characters of text kept per item (default 400)."),
+      },
+      handler: (params) => call("browser_extract", params, { compact: true }),
     },
     {
       name: "browser_end_task",
