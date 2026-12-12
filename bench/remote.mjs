@@ -200,14 +200,16 @@ async function browser() {
     metrics["browser.screenshot_loop_chars"] = loopChars;
 
     if (toolNames.has("browser_extract")) {
-      // Reload first: the loop above left the page scrolled to the bottom, and
-      // an extract that starts there does no scrolling of its own.
-      const reload = await timed(client, "browser_navigate", { taskId, tabId, url: feedUrl });
-      if (reload.error) {
-        notes.push(`browser_navigate: ${reload.error}`);
+      // Use a fresh tab: the loop above left its page scrolled to the bottom,
+      // and an extract that starts there does no scrolling of its own.
+      const fresh = await timed(client, "browser_open_tab", { taskId, url: feedUrl });
+      const freshTab = fresh.error ? null : JSON.parse(textOf(fresh)).tabId;
+      if (freshTab !== null) {
+        await new Promise((resolve) => setTimeout(resolve, 2500));
       }
-      await new Promise((resolve) => setTimeout(resolve, 2500));
-      const extract = await timed(client, "browser_extract", { taskId, tabId, scrolls });
+      const extract = freshTab === null
+        ? fresh
+        : await timed(client, "browser_extract", { taskId, tabId: freshTab, scrolls });
       if (extract.error) {
         notes.push(`browser_extract: ${extract.error}`);
       } else {
