@@ -14,6 +14,9 @@ const COMMAND_TIMEOUT_MS = 10_000;
 const NAVIGATE_TIMEOUT_MS = 15_000;
 const WHEEL_ACK_MS = 1_500;
 const MAX_QUEUED_PER_LANE = 16;
+// A call that waited this long behind others fails with `busy` rather than
+// running into the bridge's 30 s deadline, which would end the session.
+const MAX_QUEUE_WAIT_MS = 15_000;
 const EXTRACT_SETTLE_MS = 400;
 const MAX_EXTRACT_SCROLLS = 20;
 const MAX_EXTRACT_ITEMS = 200;
@@ -267,18 +270,24 @@ export class BrowserController {
   #autoApprove = false;
   #commandTimeoutMs;
   #wheelAckMs;
+  #maxQueueWaitMs;
+  #now;
 
   constructor(chrome, {
     uuid = () => crypto.randomUUID(),
     sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     commandTimeoutMs = COMMAND_TIMEOUT_MS,
     wheelAckMs = WHEEL_ACK_MS,
+    maxQueueWaitMs = MAX_QUEUE_WAIT_MS,
+    now = () => Date.now(),
   } = {}) {
     this.#chrome = chrome;
     this.#uuid = uuid;
     this.#sleep = sleep;
     this.#commandTimeoutMs = commandTimeoutMs;
     this.#wheelAckMs = wheelAckMs;
+    this.#maxQueueWaitMs = maxQueueWaitMs;
+    this.#now = now;
     chrome.tabs.onRemoved.addListener((tabId) => this.#onTabRemoved(tabId));
     chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
       this.#onTabUpdated(tabId, changeInfo, tab);
@@ -392,7 +401,17 @@ export class BrowserController {
       ));
     }
     lane.depth += 1;
-    const run = lane.tail.then(job, job);
+    const queuedAt = this.#now();
+    const start = () => {
+      if (this.#now() - queuedAt > this.#maxQueueWaitMs) {
+        throw new BrowserTaskError(
+          "busy",
+          "This tab was busy with earlier calls for too long; the call did not run. Retry.",
+        );
+      }
+      return job();
+    };
+    const run = lane.tail.then(start, start);
     lane.tail = run.then(() => {}, () => {}).then(() => {
       lane.depth -= 1;
       if (lane.depth === 0 && this.#lanes.get(key) === lane) {

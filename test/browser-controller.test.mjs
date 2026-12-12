@@ -976,3 +976,30 @@ test("a debugger command that hangs fails with command_timeout and keeps the tas
   const state = await controller.request(SESSION_A, "browser_state", { taskId, tabId });
   assert.equal(state.tabId, tabId);
 });
+
+test("a call that waited too long in its tab queue fails with busy and never runs", async () => {
+  const fx = fakeChrome();
+  const originalSend = fx.chrome.debugger.sendCommand;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let hold = false;
+  fx.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (hold && method === "Page.getLayoutMetrics") {
+      hold = false;
+      await gate;
+    }
+    return originalSend(target, method, params);
+  };
+  let clock = 0;
+  const controller = new BrowserController(fx.chrome, { sleep: async () => {}, now: () => clock, maxQueueWaitMs: 100 });
+  const { taskId, tabId } = await activeTask(controller);
+  hold = true;
+  const first = controller.request(SESSION_A, "browser_state", { taskId, tabId });
+  const late = controller.request(SESSION_A, "browser_state", { taskId, tabId });
+  clock = 500;
+  release();
+  assert.equal((await first).tabId, tabId);
+  await rejects(late, "busy");
+  const after = await controller.request(SESSION_A, "browser_state", { taskId, tabId });
+  assert.equal(after.tabId, tabId);
+});
