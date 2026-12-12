@@ -381,8 +381,10 @@ final class RequestHandler {
         let maxDepth = param(request, "maxDepth")?.intValue ?? AX.maxDepthDefault
         let wantScreenshot = param(request, "screenshot")?.boolValue ?? true
 
+        let menuBar = param(request, "menuBar")?.boolValue ?? false
+
         let (window, info, elements, truncated) = reader.flatten(
-            app: app, windowId: windowId, maxNodes: maxNodes, maxDepth: maxDepth)
+            app: app, windowId: windowId, maxNodes: maxNodes, maxDepth: maxDepth, includeMenuBar: menuBar)
 
         var result: [String: JSONValue] = [
             "app": .object([
@@ -403,8 +405,9 @@ final class RequestHandler {
             result["screenshot"] = .object(shot)
         }
         if CFEqual(window, app.element) {
-            var why = "Accessibility reported no windows for \(app.name); the element tree is limited to the menu bar"
-            why += info.id != 0 ? " and the screenshot is of its front on-screen window." : "."
+            var why = "Accessibility reported no windows for \(app.name); the element tree has no window content"
+            why += menuBar ? " beyond the menu bar" : " (pass menuBar: true to list the menu bar)"
+            why += info.id != 0 ? "; the screenshot is of its front on-screen window." : "."
             if Screenshot.screenLocked() { why += " The screen is locked." }
             if Screenshot.displayAsleep() { why += " The display is asleep." }
             result["warning"] = .string(why)

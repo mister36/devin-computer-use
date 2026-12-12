@@ -37,6 +37,7 @@ test("exposes the full browser_* surface", () => {
   assert.deepEqual(names, [
     "browser_click",
     "browser_end_task",
+    "browser_extract",
     "browser_navigate",
     "browser_open_tab",
     "browser_press_key",

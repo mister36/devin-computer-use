@@ -174,7 +174,7 @@ test("a truncated message cannot poison the next connection's decoder", async (t
   }
 });
 
-test("a timeout drops the session; queued requests never reach a fresh socket", async (t) => {
+test("requests are sent concurrently; a timeout drops the session and its other pending calls", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "dcu-browser-"));
   const socketPath = join(dir, "bridge.sock");
   const received = [];
@@ -190,13 +190,15 @@ test("a timeout drops the session; queued requests never reach a fresh socket", 
   const client = new BrowserClient({ socketPath });
   try {
     const hung = client.request("hang", {}, { timeout: 60 });
-    const queued = client.request("browser_state");
+    const stuck = client.request("hang");
+    const parallel = client.request("browser_state");
+    assert.deepEqual(await parallel, { ok: true });
     await assert.rejects(hung, (e) => e.code === "timeout");
-    await assert.rejects(queued, (e) => e.code === "browser_unavailable");
-    assert.deepEqual(received, ["hang"]);
+    await assert.rejects(stuck, (e) => e.code === "timeout");
+    assert.deepEqual(received, ["hang", "hang", "browser_state"]);
     const fresh = await client.request("browser_task_status");
     assert.deepEqual(fresh, { ok: true });
-    assert.deepEqual(received, ["hang", "browser_task_status"]);
+    assert.equal(sockets.length, 2);
   } finally {
     client.close();
     server.close();
@@ -223,13 +225,13 @@ test("close rejects pending and queued work and prevents reconnect", async (t) =
   const client = new BrowserClient({ socketPath });
   try {
     const pending = client.request("hang");
-    const queued = client.request("browser_state");
+    const queued = client.request("hang");
     await new Promise((resolve) => setTimeout(resolve, 20));
     client.close();
     await assert.rejects(pending, (e) => e.code === "browser_unavailable");
     await assert.rejects(queued, (e) => e.code === "browser_unavailable");
     await assert.rejects(client.request("browser_task_status"), (e) => e.code === "browser_unavailable");
-    assert.deepEqual(received, ["hang"]);
+    assert.deepEqual(received, ["hang", "hang"]);
     assert.equal(sockets.length, 1);
   } finally {
     client.close();

@@ -7,6 +7,17 @@ const SCREENSHOT_TOLERANCE = 1;
 const DEFAULT_SETTLE_MS = 100;
 const COMMIT_WAIT_ATTEMPTS = 50;
 const COMMIT_WAIT_MS = 100;
+// A debugger command that never answers (e.g. a wheel event on a tab Chrome
+// is not rendering) must fail on its own instead of stalling every caller
+// until the bridge times out and drops the whole session.
+const COMMAND_TIMEOUT_MS = 10_000;
+const NAVIGATE_TIMEOUT_MS = 15_000;
+const WHEEL_ACK_MS = 1_500;
+const MAX_QUEUED_PER_LANE = 16;
+const EXTRACT_SETTLE_MS = 400;
+const MAX_EXTRACT_SCROLLS = 20;
+const MAX_EXTRACT_ITEMS = 200;
+const DEFAULT_EXTRACT_ITEMS = 60;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -129,6 +140,121 @@ function buildTree(nodes) {
   return tree;
 }
 
+// Runs inside the page. Finds the page's repeated content blocks (feed posts,
+// search results, table rows) and returns their text, links, image and time.
+export function pageExtractor(maxItems, maxText) {
+  const squash = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
+  const cut = (value, max) => (value.length > max ? `${value.slice(0, max)}…` : value);
+  const shown = (el) => {
+    const rect = el.getBoundingClientRect();
+    return rect.width > 40 && rect.height > 12;
+  };
+  const textOf = (el) => squash(el.innerText ?? el.textContent);
+  const outermost = (nodes) => nodes.filter((node) => !nodes.some((other) => other !== node && other.contains(node)));
+  const pick = (selector) => outermost([...document.querySelectorAll(selector)]
+    .filter((el) => shown(el) && textOf(el).length >= 15));
+
+  let nodes = pick('article, [role="article"]');
+  if (nodes.length < 3) {
+    nodes = pick('[role="feed"] > *, [role="listitem"], [data-e2e*="item"], [data-testid*="post"], [data-testid*="tweet"]');
+  }
+  if (nodes.length < 3) {
+    let best = [];
+    let bestScore = 0;
+    for (const parent of document.querySelectorAll("body *")) {
+      if (parent.children.length < 3) {
+        continue;
+      }
+      const groups = new Map();
+      for (const child of parent.children) {
+        const key = `${child.tagName}.${child.className}`;
+        if (!groups.has(key)) {
+          groups.set(key, []);
+        }
+        groups.get(key).push(child);
+      }
+      for (const group of groups.values()) {
+        if (group.length < 3) {
+          continue;
+        }
+        const rich = group.filter((el) => shown(el) && textOf(el).length >= 15);
+        const chars = rich.reduce((sum, el) => sum + Math.min(textOf(el).length, 400), 0);
+        const score = rich.length >= 3 ? chars : 0;
+        if (score > bestScore) {
+          best = rich;
+          bestScore = score;
+        }
+      }
+    }
+    nodes = best;
+  }
+
+  const items = [];
+  for (const node of nodes) {
+    if (items.length >= maxItems) {
+      break;
+    }
+    const item = { text: cut(textOf(node), maxText) };
+    const links = [];
+    const seen = new Set();
+    const anchors = node.matches("a[href]") ? [node] : [...node.querySelectorAll("a[href]")];
+    for (const anchor of anchors) {
+      const href = anchor.href;
+      if (!/^https?:/.test(href) || seen.has(href) || links.length >= 5) {
+        continue;
+      }
+      seen.add(href);
+      const label = squash(anchor.innerText || anchor.getAttribute("aria-label") || "");
+      links.push(label ? { text: cut(label, 80), href: cut(href, 300) } : { href: cut(href, 300) });
+    }
+    if (links.length) {
+      item.links = links;
+    }
+    const image = [...node.querySelectorAll("img")].find((img) => img.width >= 80 && /^https?:/.test(img.currentSrc || img.src));
+    if (image) {
+      item.image = { src: cut(image.currentSrc || image.src, 300) };
+      if (squash(image.alt)) {
+        item.image.alt = cut(squash(image.alt), 160);
+      }
+    }
+    const time = node.querySelector("time[datetime]");
+    if (time) {
+      item.time = time.getAttribute("datetime");
+    }
+    items.push(item);
+  }
+
+  const scroller = document.scrollingElement || document.documentElement;
+  const main = document.querySelector('main, [role="main"]') || document.body;
+  return {
+    title: document.title,
+    items,
+    text: items.length ? "" : cut(textOf(main), 4000),
+    scrollY: Math.round(scroller.scrollTop),
+    viewportHeight: Math.round(window.innerHeight * 0.9),
+    atEnd: scroller.scrollTop + window.innerHeight >= scroller.scrollHeight - 4,
+  };
+}
+
+function pageScroll(x, y, deltaX, deltaY) {
+  let el = Number.isFinite(x) ? document.elementFromPoint(x, y) : null;
+  for (; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+    const style = getComputedStyle(el);
+    const scrollsY = deltaY && /auto|scroll/.test(style.overflowY) && el.scrollHeight > el.clientHeight + 1;
+    const scrollsX = deltaX && /auto|scroll/.test(style.overflowX) && el.scrollWidth > el.clientWidth + 1;
+    if (scrollsY || scrollsX) {
+      el.scrollBy(deltaX, deltaY);
+      return true;
+    }
+  }
+  window.scrollBy(deltaX, deltaY);
+  return true;
+}
+
+function itemKey(item) {
+  return `${item.links?.[0]?.href ?? ""}|${item.text.slice(0, 120)}`;
+}
+
 export class BrowserController {
   #chrome;
   #uuid;
@@ -137,16 +263,22 @@ export class BrowserController {
   #tabOwners = new Map();
   #knownSessions = new Set();
   #endedSessions = new Set();
-  #queue = Promise.resolve();
+  #lanes = new Map();
   #autoApprove = false;
+  #commandTimeoutMs;
+  #wheelAckMs;
 
   constructor(chrome, {
     uuid = () => crypto.randomUUID(),
     sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    commandTimeoutMs = COMMAND_TIMEOUT_MS,
+    wheelAckMs = WHEEL_ACK_MS,
   } = {}) {
     this.#chrome = chrome;
     this.#uuid = uuid;
     this.#sleep = sleep;
+    this.#commandTimeoutMs = commandTimeoutMs;
+    this.#wheelAckMs = wheelAckMs;
     chrome.tabs.onRemoved.addListener((tabId) => this.#onTabRemoved(tabId));
     chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
       this.#onTabUpdated(tabId, changeInfo, tab);
@@ -168,7 +300,12 @@ export class BrowserController {
       return Promise.reject(new BrowserTaskError("invalid_params", "params must be an object."));
     }
     this.#knownSessions.add(sessionId);
-    return this.#enqueue(() => this.#dispatch(sessionId, method, params));
+    // Calls on one tab run in order; other tabs and other sessions do not
+    // wait behind them.
+    const lane = TAB_METHODS.has(method) && Number.isInteger(params.tabId)
+      ? `tab:${params.tabId}`
+      : `session:${sessionId}`;
+    return this.#enqueue(lane, () => this.#dispatch(sessionId, method, params));
   }
 
   setAutoApprove(enabled) {
@@ -242,9 +379,26 @@ export class BrowserController {
     await Promise.all(tasks.map((task) => this.#detachAll(task)));
   }
 
-  #enqueue(job) {
-    const run = this.#queue.then(job, job);
-    this.#queue = run.then(() => {}, () => {});
+  #enqueue(key, job) {
+    let lane = this.#lanes.get(key);
+    if (!lane) {
+      lane = { tail: Promise.resolve(), depth: 0 };
+      this.#lanes.set(key, lane);
+    }
+    if (lane.depth >= MAX_QUEUED_PER_LANE) {
+      return Promise.reject(new BrowserTaskError(
+        "busy",
+        "Too many calls are already queued for this tab. Wait for them to finish, then retry.",
+      ));
+    }
+    lane.depth += 1;
+    const run = lane.tail.then(job, job);
+    lane.tail = run.then(() => {}, () => {}).then(() => {
+      lane.depth -= 1;
+      if (lane.depth === 0 && this.#lanes.get(key) === lane) {
+        this.#lanes.delete(key);
+      }
+    });
     return run;
   }
 
@@ -262,6 +416,7 @@ export class BrowserController {
       case "browser_press_key": return this.#pressKey(sessionId, params);
       case "browser_scroll": return this.#scroll(sessionId, params);
       case "browser_navigate": return this.#navigate(sessionId, params);
+      case "browser_extract": return this.#extract(sessionId, params);
       case "browser_end_task": return this.#endTask(sessionId, params);
       default: throw new BrowserTaskError("unknown_method", `Unknown browser method "${method}".`);
     }
@@ -331,12 +486,37 @@ export class BrowserController {
     return { record, info };
   }
 
-  async #command(task, record, method, params, expectedEpoch) {
+  async #command(task, record, method, params, expectedEpoch, timeoutMs = this.#commandTimeoutMs) {
     await this.#guardTab(task, record.tabId);
     if (expectedEpoch !== undefined && record.epoch !== expectedEpoch) {
       throw new BrowserTaskError("stale_observation", "The page navigated before the action could run. Observe again.");
     }
-    return this.#chrome.debugger.sendCommand({ tabId: record.tabId }, method, params);
+    let timer;
+    const timeout = new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new BrowserTaskError(
+        "command_timeout",
+        `Chrome did not answer ${method} within ${timeoutMs} ms. The tab is still under control; retry.`,
+      )), timeoutMs);
+    });
+    try {
+      return await Promise.race([
+        this.#chrome.debugger.sendCommand({ tabId: record.tabId }, method, params),
+        timeout,
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async #evaluate(task, record, fn, args) {
+    const result = await this.#command(task, record, "Runtime.evaluate", {
+      expression: `(${fn})(${args.map((arg) => JSON.stringify(arg)).join(",")})`,
+      returnByValue: true,
+    });
+    if (result?.exceptionDetails) {
+      throw new BrowserTaskError("page_error", "The page script failed to run on this page.");
+    }
+    return result?.result?.value;
   }
 
   async #normalWindowId() {
@@ -639,8 +819,10 @@ export class BrowserController {
       1,
       MAX_SCREENSHOT_EDGE / Math.max(viewport.clientWidth, viewport.clientHeight),
     );
-    const shot = await this.#capture(task, record, viewport, clipScale);
-    const ax = await this.#command(task, record, "Accessibility.getFullAXTree");
+    const [shot, ax] = await Promise.all([
+      this.#capture(task, record, viewport, clipScale),
+      this.#command(task, record, "Accessibility.getFullAXTree"),
+    ]);
     const tree = buildTree(ax.nodes);
     await this.#guardTab(task, tabId);
     if (record.epoch !== epoch || record.url !== url) {
@@ -820,13 +1002,23 @@ export class BrowserController {
     if (px < 0 || py < 0 || px >= observation.width || py >= observation.height) {
       throw new BrowserTaskError("invalid_params", "x,y must be inside the last screenshot.");
     }
-    await this.#command(task, record, "Input.dispatchMouseEvent", {
-      type: "mouseWheel",
-      x: px / observation.scaleX,
-      y: py / observation.scaleY,
-      deltaX: dx,
-      deltaY: dy,
-    }, observation.epoch);
+    const cx = px / observation.scaleX;
+    const cy = py / observation.scaleY;
+    try {
+      await this.#command(task, record, "Input.dispatchMouseEvent", {
+        type: "mouseWheel", x: cx, y: cy, deltaX: dx, deltaY: dy,
+      }, observation.epoch, this.#wheelAckMs);
+    } catch (error) {
+      if (error?.code !== "command_timeout") {
+        throw error;
+      }
+      // Chrome never acknowledges wheel events on a tab it is not rendering
+      // (background tab, locked screen); scroll the page directly instead.
+      if (record.epoch !== observation.epoch) {
+        throw new BrowserTaskError("stale_observation", "The page navigated before the action could run. Observe again.");
+      }
+      await this.#evaluate(task, record, pageScroll, [cx, cy, dx, dy]);
+    }
     return this.#afterAction(task, tabId);
   }
 
@@ -836,7 +1028,7 @@ export class BrowserController {
     const target = normalizeUrl(url);
     record.epoch += 1;
     record.observation = null;
-    const result = await this.#command(task, record, "Page.navigate", { url: target });
+    const result = await this.#command(task, record, "Page.navigate", { url: target }, undefined, NAVIGATE_TIMEOUT_MS);
     if (result?.errorText || result?.isDownload) {
       throw new BrowserTaskError(
         "navigation_failed",
@@ -863,6 +1055,60 @@ export class BrowserController {
     throw new BrowserTaskError("page_loading", `Navigation to ${target} did not commit in time.`);
   }
 
+  // Read a feed or list page as structured items in one call: no screenshot,
+  // no accessibility tree, and scrolling happens here instead of one model
+  // round trip per screen.
+  async #extract(sessionId, { taskId, tabId, scrolls = 0, maxItems = DEFAULT_EXTRACT_ITEMS, maxTextLength = 400 }) {
+    const task = this.#ownTask(sessionId, taskId, { active: true });
+    const { record } = await this.#guardTab(task, tabId);
+    if (!Number.isInteger(scrolls) || scrolls < 0 || scrolls > MAX_EXTRACT_SCROLLS) {
+      throw new BrowserTaskError("invalid_params", `scrolls must be an integer from 0 to ${MAX_EXTRACT_SCROLLS}.`);
+    }
+    if (!Number.isInteger(maxItems) || maxItems < 1 || maxItems > MAX_EXTRACT_ITEMS) {
+      throw new BrowserTaskError("invalid_params", `maxItems must be an integer from 1 to ${MAX_EXTRACT_ITEMS}.`);
+    }
+    if (!Number.isInteger(maxTextLength) || maxTextLength < 40 || maxTextLength > 2000) {
+      throw new BrowserTaskError("invalid_params", "maxTextLength must be an integer from 40 to 2000.");
+    }
+    const epoch = record.epoch;
+    const items = new Map();
+    let page = null;
+    let scrolled = 0;
+    for (let pass = 0; ; pass += 1) {
+      page = await this.#evaluate(task, record, pageExtractor, [maxItems, maxTextLength]);
+      if (!page || !Array.isArray(page.items)) {
+        throw new BrowserTaskError("page_error", "The page did not return any content.");
+      }
+      for (const item of page.items) {
+        const key = itemKey(item);
+        if (items.size < maxItems && !items.has(key)) {
+          items.set(key, item);
+        }
+      }
+      if (pass >= scrolls || page.atEnd || items.size >= maxItems) {
+        break;
+      }
+      record.observation = null;
+      await this.#evaluate(task, record, pageScroll, [null, null, 0, Math.round(page.viewportHeight || 800)]);
+      scrolled += 1;
+      await this.#sleep(EXTRACT_SETTLE_MS);
+      if (record.epoch !== epoch) {
+        throw new BrowserTaskError("stale_observation", "The page navigated while extracting. Call browser_extract again.");
+      }
+    }
+    return {
+      taskId: task.taskId,
+      tabId,
+      url: record.url,
+      title: page.title || record.title,
+      scrolls: scrolled,
+      scrollY: page.scrollY,
+      atEnd: page.atEnd,
+      items: [...items.values()],
+      ...(items.size ? {} : { text: page.text }),
+    };
+  }
+
   async #endTask(sessionId, { taskId }) {
     const task = this.#ownTask(sessionId, taskId);
     task.status = "stopped";
@@ -882,5 +1128,16 @@ const METHODS = new Set([
   "browser_press_key",
   "browser_scroll",
   "browser_navigate",
+  "browser_extract",
   "browser_end_task",
+]);
+
+const TAB_METHODS = new Set([
+  "browser_state",
+  "browser_click",
+  "browser_type_text",
+  "browser_press_key",
+  "browser_scroll",
+  "browser_navigate",
+  "browser_extract",
 ]);

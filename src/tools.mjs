@@ -52,6 +52,46 @@ function describeError(error, app) {
   }
 }
 
+// When Accessibility reports no window the tree is rooted at the application
+// and its menu bar (hundreds of items) drowns everything else. Older helpers
+// still send it, so drop it here too.
+export function stripMenuBar(state) {
+  const elements = state?.elements;
+  if (!Array.isArray(elements) || elements[0]?.role !== "application") {
+    return state;
+  }
+  const kept = [];
+  let skipping = false;
+  for (const element of elements) {
+    if ((element.depth ?? 0) <= 1) {
+      skipping = element.depth === 1 && element.role === "menu";
+    }
+    if (!skipping) {
+      kept.push(element);
+    }
+  }
+  return kept.length === elements.length ? state : { ...state, elements: kept };
+}
+
+// Overlapping identical observations share one helper round trip: the helper
+// answers one request at a time, so duplicates would only queue behind it.
+const inflightStates = new WeakMap();
+
+function requestState(client, params) {
+  let pending = inflightStates.get(client);
+  if (!pending) {
+    pending = new Map();
+    inflightStates.set(client, pending);
+  }
+  const key = JSON.stringify(params);
+  let request = pending.get(key);
+  if (!request) {
+    request = client.request("get_app_state", params).finally(() => pending.delete(key));
+    pending.set(key, request);
+  }
+  return request;
+}
+
 export function createTools(client, {
   settleMs = 300,
   now = () => Date.now(),
@@ -104,8 +144,8 @@ export function createTools(client, {
 
   async function observe(app, { screenshot = true, fullTree = false } = {}) {
     try {
-      const state = await client.request("get_app_state", { app, screenshot });
-      return stateContent(app, state, { fullTree });
+      const state = await requestState(client, { app, screenshot });
+      return stateContent(app, stripMenuBar(state), { fullTree });
     } catch (error) {
       if (error instanceof HelperError) {
         return textResult(describeError(error, app), { isError: true });
@@ -131,10 +171,10 @@ export function createTools(client, {
     return observe(params.app, { screenshot });
   }
 
-  async function getAppState({ app, fullTree = false, screenshot = true }) {
+  async function getAppState({ app, fullTree = false, screenshot = true, menuBar = false }) {
     try {
-      const state = await client.request("get_app_state", { app, screenshot });
-      return stateContent(app, state, { fullTree });
+      const state = await requestState(client, { app, screenshot, ...(menuBar ? { menuBar } : {}) });
+      return stateContent(app, menuBar ? state : stripMenuBar(state), { fullTree });
     } catch (error) {
       if (error instanceof HelperError) {
         return textResult(describeError(error, app), { isError: true });
@@ -175,6 +215,8 @@ export function createTools(client, {
         app: appField,
         fullTree: z.boolean().optional().describe("Return the full tree instead of a diff vs the previous observation."),
         screenshot: z.boolean().optional().describe("Include a window screenshot (default true)."),
+        menuBar: z.boolean().optional()
+          .describe("Include the app's menu bar items when the tree is rooted at the application (default false)."),
       },
       handler: getAppState,
     },

@@ -66,7 +66,12 @@ the task after you press **Allow**. To skip that per-task approval, enable
 actions. Approved tasks open background tabs inside
 a `Devin — <title>` tab group; `browser_state` returns a tab-targeted
 screenshot plus a bounded accessibility tree, and input tools require the
-latest `observationId`. If Chrome disconnects (extension reload, host exit),
+latest `observationId`. `browser_extract` reads a feed, timeline or result
+list as structured items (text, links, image, time) in one call, scrolling
+inside the extension, with no screenshot. Calls on one tab run in order while
+other tabs and sessions proceed in parallel; a debugger command Chrome never
+answers fails after 10 s with `command_timeout` instead of stalling the
+bridge. If Chrome disconnects (extension reload, host exit),
 all tasks are revoked — press Connect again and start fresh tasks; an MCP
 restart is only needed to pick up new server code, not to reconnect the
 extension. Only one Chrome profile can be connected to the bridge at a time.
@@ -197,6 +202,16 @@ rm -rf "$HOME/Applications/Devin Computer Use.app" \
 `npm run bench` runs a scripted 10-step Chrome task through this server's tools
 and through `chrome-devtools-mcp`, printing tool calls, bytes returned and
 wall-clock. macOS only; `--dry-run` prints the plan.
+
+`npm run bench:remote` measures a deployed MCP endpoint without touching
+existing tabs or app state: `get_app_state` time and size, overlapping calls,
+and reading a feed page by screenshot loop versus `browser_extract`. Run it
+before and after a deploy, then compare:
+
+```sh
+MCP_URL=https://host/mcp MCP_AUTH=<token> npm run bench:remote -- --out after.json
+npm run bench:remote -- --compare bench/results/mac-mini-before.json after.json
+```
 
 ## Design
 

@@ -13,7 +13,8 @@
     "lint": "for f in src/*.mjs test/*.mjs bench/*.mjs scripts/*.mjs; do node --check \"$f\" || exit 1; done",
     "test": "node --test",
     "build:app": "bash scripts/build-app.sh",
-    "bench": "node bench/run.mjs"
+    "bench": "node bench/run.mjs",
+    "bench:remote": "node bench/remote.mjs"
   },
   "engines": {
     "node": ">=20.19"

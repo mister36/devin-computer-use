@@ -53,7 +53,7 @@ Response: `{"id":1,"result":{...}}` or `{"id":1,"error":{"code":"...","message":
 |---|---|---|
 | `ping` | — | `{version, accessibility: bool, screenRecording: bool}` |
 | `list_apps` | — | `{apps:[{pid, name, bundleId, active, windows:[{id, title, bounds}]}]}` |
-| `get_app_state` | `{app, windowId?, screenshot?: bool (default true), maxNodes?, maxDepth?}` | `{app:{pid,name,bundleId}, window:{id,title,bounds}, elements:[Element], screenshot?:{png(base64), width, height, scale}}` |
+| `get_app_state` | `{app, windowId?, screenshot?: bool (default true), maxNodes?, maxDepth?, menuBar?: bool (default false; only matters when AX reports no window and the tree is rooted at the application)}` | `{app:{pid,name,bundleId}, window:{id,title,bounds}, elements:[Element], screenshot?:{png(base64), width, height, scale}}` |
 | `click` | `{app, elementId? \| x?,y?, button?: left/right, count?: 1/2}` | `{ok}` |
 | `type_text` | `{app, text, elementId?, replace?: bool, submit?: bool}` | `{ok}` |
 | `press_key` | `{app, key, modifiers?: ["cmd","shift","alt","ctrl"]}` | `{ok}` |
@@ -121,7 +121,7 @@ Names as Devin will see them: `mcp__computer-use__<tool>`.
 | tool | notes |
 |---|---|
 | `list_apps` | plain text table: name, bundle id, pid, windows |
-| `get_app_state {app, fullTree?: bool, screenshot?: bool}` | Text block with the tree (or `Δ` diff since the last state for that app: `+`/`-`/`~` lines) followed by an image block. Diff is used automatically when the previous tree exists and `fullTree` isn't set; the text always starts with `window: … (N elements, diff|full)`. |
+| `get_app_state {app, fullTree?: bool, screenshot?: bool, menuBar?: bool}` | Text block with the tree (or `Δ` diff since the last state for that app: `+`/`-`/`~` lines) followed by an image block. Diff is used automatically when the previous tree exists and `fullTree` isn't set; the text always starts with `window: … (N elements, diff|full)`. |
 | `click {app, elementId? \| x?,y?, button?, count?}` | performs action, waits `settleMs` (default 300), then returns `get_app_state` (diff + screenshot). |
 | `type_text {app, text, elementId?, replace?, submit?}` | same post-action state |
 | `press_key {app, key, modifiers?}` | same |

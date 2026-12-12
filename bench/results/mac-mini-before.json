@@ -1,0 +1,36 @@
+{
+  "url": "https://mac.achebe.me/mcp",
+  "at": "2026-12-12T21:31:41.286Z",
+  "feedUrl": "https://news.ycombinator.com/",
+  "apps": [
+    "Google Chrome",
+    "Finder"
+  ],
+  "metrics": {
+    "google_chrome.tree_ms": 1074.919364,
+    "google_chrome.tree_chars": 27909,
+    "google_chrome.tree_elements": 600,
+    "google_chrome.menu_lines": 599,
+    "google_chrome.tree_plus_screenshot_ms": 1267.4947940000002,
+    "google_chrome.screenshot_base64_chars": 143004,
+    "finder.tree_ms": 685.3914269999996,
+    "finder.tree_chars": 10815,
+    "finder.tree_elements": 299,
+    "finder.menu_lines": 285,
+    "finder.tree_plus_screenshot_ms": 618.4706440000009,
+    "finder.screenshot_base64_chars": 54240,
+    "contention.calls": 6,
+    "contention.wall_ms": 5560.566185,
+    "contention.slowest_call_ms": 5560.392512,
+    "contention.errors": 0,
+    "browser.start_task_ms": 1164.0302580000007,
+    "browser.screenshot_loop_calls": 1,
+    "browser.screenshot_loop_ms": 949.8003590000008,
+    "browser.screenshot_loop_chars": 286603
+  },
+  "notes": [
+    "browser_scroll: timeout: Browser request browser_scroll timed out after 30000 ms.",
+    "browser_extract is not deployed yet.",
+    "browser_open_tab: not_found: Unknown taskId for this session."
+  ]
+}
