@@ -995,11 +995,11 @@ test("a call that waited too long in its tab queue fails with busy and never run
   const { taskId, tabId } = await activeTask(controller);
   hold = true;
   const first = controller.request(SESSION_A, "browser_state", { taskId, tabId });
-  const late = controller.request(SESSION_A, "browser_state", { taskId, tabId });
+  const late = rejects(controller.request(SESSION_A, "browser_state", { taskId, tabId }), "busy");
   clock = 500;
   release();
   assert.equal((await first).tabId, tabId);
-  await rejects(late, "busy");
+  await late;
   const after = await controller.request(SESSION_A, "browser_state", { taskId, tabId });
   assert.equal(after.tabId, tabId);
 });

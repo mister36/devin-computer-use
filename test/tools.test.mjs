@@ -167,7 +167,7 @@ test("switching menuBar on or off returns a full tree, not a diff", async () => 
   const tools = createTools(client, { settleMs: 0 });
   const state = tool(tools, "get_app_state");
   assert.match((await state.handler({ app: "Notes" })).content[0].text, /full\)/);
-  assert.match((await state.handler({ app: "Notes" })).content[0].text, /diff\)/);
+  assert.match((await state.handler({ app: "Notes" })).content[0].text, /diff vs previous/);
   assert.match((await state.handler({ app: "Notes", menuBar: true })).content[0].text, /full\)/);
   assert.match((await state.handler({ app: "Notes" })).content[0].text, /full\)/);
 });
