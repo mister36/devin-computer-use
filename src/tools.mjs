@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { createFileTools } from "./file-tools.mjs";
 import { HelperError } from "./helper-client.mjs";
 import { formatTree } from "./tree.mjs";
 
@@ -96,6 +97,7 @@ export function createTools(client, {
   settleMs = 300,
   now = () => Date.now(),
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  fileTools = {},
 } = {}) {
   void now;
   const previousTrees = new Map(); // app string -> last get_app_state result
@@ -316,5 +318,6 @@ export function createTools(client, {
         return textResult(`waited ${capped} ms`);
       },
     },
+    ...createFileTools(fileTools),
   ];
 }

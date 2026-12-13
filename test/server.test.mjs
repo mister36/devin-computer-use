@@ -83,7 +83,7 @@ test("server registers native and browser tools and exits on stdin EOF", async (
   child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
   const list = await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   const names = list.result.tools.map((t) => t.name);
-  for (const native of ["list_apps", "get_app_state", "click"]) {
+  for (const native of ["list_apps", "get_app_state", "click", "list_files", "read_file"]) {
     assert.ok(names.includes(native), native);
   }
   const browser = names.filter((n) => n.startsWith("browser_"));

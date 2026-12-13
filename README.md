@@ -9,8 +9,8 @@ read UI trees and trigger actions, screen capture for window screenshots, and
 CGEvent synthetic input posted directly to the target process so it works in
 the background without stealing your cursor. The tools are exposed to Devin as
 an MCP server (`list_apps`, `get_app_state`, `click`, `type_text`,
-`press_key`, `scroll`, `drag`, `open_app`, `wait`) plus an agent skill that
-teaches the observe → act loop.
+`press_key`, `scroll`, `drag`, `open_app`, `wait`, `list_files`, `read_file`)
+plus an agent skill that teaches the observe → act loop.
 
 ## Desktop app
 
