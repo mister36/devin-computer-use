@@ -31,6 +31,7 @@ async function makeFixture(t) {
   await writeFile(path.join(timeline, "photo.png"), TINY_PNG);
   await writeFile(path.join(timeline, "noext"), TINY_PNG);
   await writeFile(path.join(timeline, ".hidden"), "secret-ish", "utf8");
+  await writeFile(path.join(timeline, "..double-dot.txt"), "double dot", "utf8");
   await writeFile(path.join(timeline, "empty.txt"), "", "utf8");
   await writeFile(path.join(timeline, "blob.bin"), Buffer.from([0x00, 0x01, 0x02, 0xff, 0xfe, 0xfd]));
   await writeFile(path.join(nested, "jan.jpg"), Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]));
@@ -59,7 +60,12 @@ test("list_files lists entries sorted, skips dotfiles and escaping symlinks by d
   const withHidden = await tool(tools, "list_files").handler({ path: timeline, includeHidden: true });
   const hiddenNames = JSON.parse(withHidden.content[0].text).entries.map((entry) => entry.name);
   assert.ok(hiddenNames.includes(".hidden"));
+  assert.ok(hiddenNames.includes("..double-dot.txt"));
   assert.ok(!hiddenNames.includes("escape.txt"));
+
+  const doubleDotRead = await tool(tools, "read_file").handler({ path: path.join(timeline, "..double-dot.txt") });
+  assert.equal(doubleDotRead.isError, undefined);
+  assert.equal(JSON.parse(doubleDotRead.content[0].text).content, "double dot");
 });
 
 test("list_files supports recursive traversal and maxEntries truncation", async (t) => {
