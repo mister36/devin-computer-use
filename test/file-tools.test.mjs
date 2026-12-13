@@ -248,6 +248,15 @@ test("enforces allowed roots, blocks symlink escapes and default denied home sub
   });
   assert.equal(viaSymlinkParent.isError, undefined);
   assert.equal(JSON.parse(viaSymlinkParent.content[0].text).content, "from-sub");
+
+  const symlinkHome = path.join(path.dirname(home), "home-link");
+  await symlink(home, symlinkHome);
+  const symlinkHomeTools = createFileTools({ homeDir: symlinkHome });
+  const viaSymlinkHome = await tool(symlinkHomeTools, "read_file").handler({
+    path: path.join(symlinkHome, "timeline", "notes.txt"),
+  });
+  assert.equal(viaSymlinkHome.isError, undefined);
+  assert.equal(JSON.parse(viaSymlinkHome.content[0].text).content, "hello world\n");
 });
 
 test("returns clear errors for relative, missing, or wrong-type paths", async (t) => {

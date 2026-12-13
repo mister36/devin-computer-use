@@ -196,7 +196,7 @@ export function createFileTools({
     ? allowedRoots.map((entry) => expandHome(entry, canonicalHome))
     : (envRoots && envRoots.trim()
       ? parseConfiguredRoots(envRoots, canonicalHome)
-      : buildDefaultRoots(canonicalHome));
+      : buildDefaultRoots(rawHome));
 
   const roots = [...new Set(rawRootInputs.map((entry) => resolveCanonicalSync(entry)))];
   const lexicalRoots = [...new Set([
