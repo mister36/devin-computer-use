@@ -220,10 +220,18 @@ test("enforces allowed roots, blocks symlink escapes and default denied home sub
   const homeNames = JSON.parse(homeList.content[0].text).entries.map((entry) => entry.name);
   assert.ok(!homeNames.includes(".ssh"));
 
+  const sshMissing = await tool(defaultTools, "read_file").handler({ path: path.join(ssh, "does-not-exist") });
+  assert.equal(sshMissing.isError, true);
+  assert.match(sshMissing.content[0].text, /^path_not_allowed:/);
+
   const scopedTools = createFileTools({ allowedRoots: [home], homeDir: home });
   const outsideRead = await tool(scopedTools, "read_file").handler({ path: path.join(outside, "secret.txt") });
   assert.equal(outsideRead.isError, true);
   assert.match(outsideRead.content[0].text, /^path_not_allowed:/);
+
+  const outsideMissing = await tool(scopedTools, "read_file").handler({ path: path.join(outside, "missing.txt") });
+  assert.equal(outsideMissing.isError, true);
+  assert.match(outsideMissing.content[0].text, /^path_not_allowed:/);
 
   const escapeRead = await tool(scopedTools, "read_file").handler({ path: path.join(timeline, "escape.txt") });
   assert.equal(escapeRead.isError, true);

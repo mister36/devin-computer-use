@@ -170,17 +170,15 @@ function isLikelyUtf8Text(buffer) {
 }
 
 function parseConfiguredRoots(raw, homeDir) {
-  const entries = raw
+  return raw
     .split(path.delimiter)
     .map((entry) => entry.trim())
     .filter(Boolean)
-    .map((entry) => resolveCanonicalSync(expandHome(entry, homeDir)));
-  return [...new Set(entries)];
+    .map((entry) => expandHome(entry, homeDir));
 }
 
 function buildDefaultRoots(homeDir) {
-  const candidates = [os.tmpdir(), "/tmp", "/private/tmp", homeDir].filter(Boolean);
-  return [...new Set(candidates.map((entry) => resolveCanonicalSync(entry)))];
+  return [os.tmpdir(), "/tmp", "/private/tmp", homeDir].filter(Boolean);
 }
 
 export function createFileTools({
@@ -190,18 +188,32 @@ export function createFileTools({
   defaultMaxBytes = DEFAULT_MAX_BYTES,
   maxBytesCap = MAX_BYTES_CAP,
 } = {}) {
+  const rawHome = path.resolve(homeDir);
   const canonicalHome = resolveCanonicalSync(homeDir);
   const envRoots = process.env.DEVIN_COMPUTER_USE_FILE_ROOTS;
   const hasExplicitRoots = Array.isArray(allowedRoots) || Boolean(envRoots && envRoots.trim());
-  const roots = Array.isArray(allowedRoots)
-    ? [...new Set(allowedRoots.map((entry) => resolveCanonicalSync(expandHome(entry, canonicalHome))))]
+  const rawRootInputs = Array.isArray(allowedRoots)
+    ? allowedRoots.map((entry) => expandHome(entry, canonicalHome))
     : (envRoots && envRoots.trim()
       ? parseConfiguredRoots(envRoots, canonicalHome)
       : buildDefaultRoots(canonicalHome));
 
+  const roots = [...new Set(rawRootInputs.map((entry) => resolveCanonicalSync(entry)))];
+  const lexicalRoots = [...new Set([
+    ...rawRootInputs.map((entry) => path.resolve(entry)),
+    ...roots,
+  ])];
+
   const deniedPaths = hasExplicitRoots
     ? []
-    : deniedHomeSubpaths.map((sub) => resolveCanonicalSync(path.join(canonicalHome, sub)));
+    : [...new Set(deniedHomeSubpaths.map((sub) => resolveCanonicalSync(path.join(canonicalHome, sub))))];
+  const lexicalDeniedPaths = hasExplicitRoots
+    ? []
+    : [...new Set([
+      ...deniedHomeSubpaths.map((sub) => path.resolve(path.join(rawHome, sub))),
+      ...deniedHomeSubpaths.map((sub) => path.resolve(path.join(canonicalHome, sub))),
+      ...deniedPaths,
+    ])];
 
   function isPathAllowed(canonicalPath) {
     if (!roots.some((root) => isWithin(root, canonicalPath))) {
@@ -213,14 +225,28 @@ export function createFileTools({
     return true;
   }
 
+  function isLexicalPathAllowed(normalizedPath) {
+    if (!lexicalRoots.some((root) => isWithin(root, normalizedPath))) {
+      return false;
+    }
+    if (lexicalDeniedPaths.some((denied) => isWithin(denied, normalizedPath))) {
+      return false;
+    }
+    return true;
+  }
+
   async function resolveAllowedPath(rawPath) {
     const expanded = expandHome(rawPath, canonicalHome);
     if (!path.isAbsolute(expanded)) {
       return { error: errorResult("invalid_path", "Path must be absolute or start with ~/") };
     }
+    const normalized = path.resolve(expanded);
+    if (!isLexicalPathAllowed(normalized)) {
+      return { error: errorResult("path_not_allowed", `Access denied for path: ${rawPath}`) };
+    }
     let canonical;
     try {
-      canonical = await realpath(expanded);
+      canonical = await realpath(normalized);
     } catch (error) {
       if (error?.code === "ENOENT") {
         return { error: errorResult("not_found", `Path not found: ${rawPath}`) };
