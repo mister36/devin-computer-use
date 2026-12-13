@@ -135,6 +135,9 @@ function detectMimeFromMagic(buffer) {
   if (buffer.length >= 4 && buffer.subarray(0, 4).toString("ascii") === "%PDF") {
     return "application/pdf";
   }
+  if (buffer.length >= 6 && buffer.subarray(0, 6).toString("ascii") === "bplist") {
+    return "application/x-plist";
+  }
   return null;
 }
 
@@ -154,11 +157,8 @@ function isLikelyUtf8Text(buffer) {
   if (buffer.length === 0) {
     return true;
   }
-  const sampleLen = Math.min(buffer.length, 8192);
-  for (let i = 0; i < sampleLen; i += 1) {
-    if (buffer[i] === 0) {
-      return false;
-    }
+  if (buffer.includes(0)) {
+    return false;
   }
   try {
     const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -167,13 +167,6 @@ function isLikelyUtf8Text(buffer) {
   } catch {
     return false;
   }
-}
-
-function isTextMimeType(mimeType) {
-  return mimeType.startsWith("text/")
-    || mimeType === "application/json"
-    || mimeType === "application/xml"
-    || mimeType === "image/svg+xml";
 }
 
 function parseConfiguredRoots(raw, homeDir) {
@@ -463,7 +456,7 @@ export function createFileTools({
       }
 
       const useUtf8 = encoding === "utf8"
-        || (encoding === "auto" && (isTextMimeType(mimeType) || isLikelyUtf8Text(slice)));
+        || (encoding === "auto" && isLikelyUtf8Text(slice));
 
       if (useUtf8) {
         return textResult(JSON.stringify({

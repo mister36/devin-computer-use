@@ -157,6 +157,31 @@ test("read_file returns base64 for binary files and supports chunked downloads v
     }
   }
   assert.deepEqual(Buffer.concat(chunks), TINY_PNG);
+
+  const bplistBytes = Buffer.from([0x62, 0x70, 0x6c, 0x69, 0x73, 0x74, 0x30, 0x30, 0x00, 0xff, 0xfe]);
+  const plistPath = path.join(timeline, "prefs.plist");
+  await writeFile(plistPath, bplistBytes);
+  const plistRes = await tool(tools, "read_file").handler({ path: plistPath });
+  const plistParsed = JSON.parse(plistRes.content[0].text);
+  assert.equal(plistParsed.encoding, "base64");
+  assert.equal(plistParsed.mimeType, "application/x-plist");
+  assert.deepEqual(Buffer.from(plistParsed.data, "base64"), bplistBytes);
+
+  const utf8Path = path.join(timeline, "cafe.txt");
+  await writeFile(utf8Path, "café", "utf8");
+  const splitRes = await tool(tools, "read_file").handler({ path: utf8Path, offset: 0, maxBytes: 4 });
+  const splitParsed = JSON.parse(splitRes.content[0].text);
+  assert.equal(splitParsed.encoding, "base64");
+  assert.equal(splitParsed.eof, false);
+  const restRes = await tool(tools, "read_file").handler({ path: utf8Path, offset: 4, maxBytes: 4 });
+  const restParsed = JSON.parse(restRes.content[0].text);
+  assert.equal(restParsed.encoding, "base64");
+  assert.equal(restParsed.eof, true);
+  const reassembled = Buffer.concat([
+    Buffer.from(splitParsed.data, "base64"),
+    Buffer.from(restParsed.data, "base64"),
+  ]);
+  assert.equal(reassembled.toString("utf8"), "café");
 });
 
 test("read_file rejects truncated or non-image files when encoding is image", async (t) => {
