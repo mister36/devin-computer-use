@@ -101,6 +101,12 @@ test("read_file returns utf8 text for text files and handles empty files", async
   assert.equal(emptyParsed.bytesRead, 0);
   assert.equal(emptyParsed.eof, true);
   assert.equal(emptyParsed.content, "");
+
+  const spacedPath = path.join(timeline, "trailing ");
+  await writeFile(spacedPath, "spaced", "utf8");
+  const spacedRes = await tool(tools, "read_file").handler({ path: spacedPath });
+  assert.equal(spacedRes.isError, undefined);
+  assert.equal(JSON.parse(spacedRes.content[0].text).content, "spaced");
 });
 
 test("read_file returns MCP image block for supported images (including magic-byte detection)", async (t) => {

@@ -221,7 +221,7 @@ export function createFileTools({
   }
 
   async function resolveAllowedPath(rawPath) {
-    const expanded = expandHome(rawPath.trim(), canonicalHome);
+    const expanded = expandHome(rawPath, canonicalHome);
     if (!path.isAbsolute(expanded)) {
       return { error: errorResult("invalid_path", "Path must be absolute or start with ~/") };
     }
