@@ -36,7 +36,7 @@ function compare(beforePath, afterPath) {
     let change = "";
     if (typeof a === "number" && typeof b === "number" && a > 0) {
       const ratio = b / a;
-      change = ratio < 1 ? `${(1 / ratio).toFixed(1)}x lower` : ratio > 1 ? `${ratio.toFixed(1)}x higher` : "same";
+      change = b === 0 ? "to 0" : ratio < 1 ? `${(1 / ratio).toFixed(1)}x lower` : ratio > 1 ? `${ratio.toFixed(1)}x higher` : "same";
     }
     console.log(`| ${key} | ${fmt(a)} | ${fmt(b)} | ${change} |`);
   }
@@ -200,7 +200,16 @@ async function browser() {
     metrics["browser.screenshot_loop_chars"] = loopChars;
 
     if (toolNames.has("browser_extract")) {
-      const extract = await timed(client, "browser_extract", { taskId, tabId, scrolls });
+      // Use a fresh tab: the loop above left its page scrolled to the bottom,
+      // and an extract that starts there does no scrolling of its own.
+      const fresh = await timed(client, "browser_open_tab", { taskId, url: feedUrl });
+      const freshTab = fresh.error ? null : JSON.parse(textOf(fresh)).tabId;
+      if (freshTab !== null) {
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+      }
+      const extract = freshTab === null
+        ? fresh
+        : await timed(client, "browser_extract", { taskId, tabId: freshTab, scrolls });
       if (extract.error) {
         notes.push(`browser_extract: ${extract.error}`);
       } else {
@@ -209,6 +218,7 @@ async function browser() {
         metrics["browser.extract_ms"] = extract.ms;
         metrics["browser.extract_chars"] = extract.text;
         metrics["browser.extract_items"] = parsed.items?.length ?? 0;
+        metrics["browser.extract_scrolls"] = parsed.scrolls ?? 0;
       }
     } else {
       notes.push("browser_extract is not deployed yet.");
