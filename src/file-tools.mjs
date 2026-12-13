@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { constants as fsConstants, realpathSync } from "node:fs";
 import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -386,23 +386,28 @@ export function createFileTools({
       return resolved.error;
     }
 
-    let preStat;
-    try {
-      preStat = await stat(resolved.path);
-    } catch (error) {
-      return errorResult("fs_error", error.message);
-    }
-    if (!preStat.isFile()) {
-      return errorResult("not_a_file", `Not a regular file: ${rawPath}`);
-    }
-
     const cappedMax = Math.min(Math.max(maxBytes, 1), maxBytesCap);
+    const openFlags = fsConstants.O_RDONLY
+      | (fsConstants.O_NOFOLLOW ?? 0)
+      | (fsConstants.O_NONBLOCK ?? 0);
     let handle;
     try {
-      handle = await open(resolved.path, "r");
+      handle = await open(resolved.path, openFlags);
       const st = await handle.stat();
       if (!st.isFile()) {
         return errorResult("not_a_file", `Not a regular file: ${rawPath}`);
+      }
+      const [recheckPath, recheckStat] = await Promise.all([
+        realpath(resolved.path),
+        lstat(resolved.path),
+      ]);
+      if (
+        recheckPath !== resolved.path
+        || !isPathAllowed(recheckPath)
+        || recheckStat.dev !== st.dev
+        || recheckStat.ino !== st.ino
+      ) {
+        return errorResult("path_not_allowed", `Path changed during read: ${rawPath}`);
       }
       const size = st.size;
       const start = Math.min(Math.max(offset, 0), size);
@@ -508,6 +513,15 @@ export function createFileTools({
         data: slice.toString("base64"),
       }));
     } catch (error) {
+      if (error?.code === "ELOOP") {
+        return errorResult("path_not_allowed", `Path changed during read: ${rawPath}`);
+      }
+      if (error?.code === "EISDIR") {
+        return errorResult("not_a_file", `Not a regular file: ${rawPath}`);
+      }
+      if (error?.code === "ENOENT") {
+        return errorResult("not_found", `Path not found: ${rawPath}`);
+      }
       if (error?.code === "EACCES" || error?.code === "EPERM") {
         return errorResult("permission_denied", `Permission denied: ${rawPath}`);
       }
