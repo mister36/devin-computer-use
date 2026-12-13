@@ -246,7 +246,7 @@ export function createFileTools({
     }
     let canonical;
     try {
-      canonical = await realpath(normalized);
+      canonical = await realpath(expanded);
     } catch (error) {
       if (error?.code === "ENOENT") {
         return { error: errorResult("not_found", `Path not found: ${rawPath}`) };

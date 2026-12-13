@@ -236,6 +236,18 @@ test("enforces allowed roots, blocks symlink escapes and default denied home sub
   const escapeRead = await tool(scopedTools, "read_file").handler({ path: path.join(timeline, "escape.txt") });
   assert.equal(escapeRead.isError, true);
   assert.match(escapeRead.content[0].text, /^path_not_allowed:/);
+
+  const subDir = path.join(home, "sub");
+  const deepDir = path.join(subDir, "deep");
+  await mkdir(deepDir, { recursive: true });
+  await writeFile(path.join(subDir, "target.txt"), "from-sub", "utf8");
+  await writeFile(path.join(timeline, "target.txt"), "from-timeline", "utf8");
+  await symlink(deepDir, path.join(timeline, "link-deep"));
+  const viaSymlinkParent = await tool(scopedTools, "read_file").handler({
+    path: `${path.join(timeline, "link-deep")}/../target.txt`,
+  });
+  assert.equal(viaSymlinkParent.isError, undefined);
+  assert.equal(JSON.parse(viaSymlinkParent.content[0].text).content, "from-sub");
 });
 
 test("returns clear errors for relative, missing, or wrong-type paths", async (t) => {
