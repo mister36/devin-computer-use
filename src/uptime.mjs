@@ -129,17 +129,15 @@ export async function ensureKeepAwakeAgent({
 // requests serially per connection, and an app-approval prompt blocks that
 // connection until a human answers. Probing on the MCP server's shared
 // connection would then time out behind the prompt and the watchdog would
-// kill the helper mid-approval — so every ping opens its own short-lived
-// connection (launch: false; the watchdog owns relaunching).
+// kill the helper mid-approval — so the ping uses its own persistent
+// connection (launch: false; the watchdog owns relaunching). It is never
+// closed mid-request: the helper doesn't set SO_NOSIGPIPE, so a late reply
+// sent to a closed probe socket would SIGPIPE-kill the helper process.
+// Timed-out requests stay queued on the probe connection; three in a row is
+// still exactly the wedged-helper signal the watchdog acts on.
 export function createProbePing({ socketPath, timeoutMs = 10_000, ClientClass = HelperClient } = {}) {
-  return async () => {
-    const probe = new ClientClass({ socketPath, launch: false });
-    try {
-      await probe.request("list_apps", {}, { timeout: timeoutMs });
-    } finally {
-      probe.close();
-    }
-  };
+  const probe = new ClientClass({ socketPath, launch: false });
+  return () => probe.request("list_apps", {}, { timeout: timeoutMs });
 }
 
 // Ping the helper on an interval; after enough consecutive failures, restart
