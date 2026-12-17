@@ -292,7 +292,19 @@ const shutdown = () => {
   });
 };
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+// Compare realpaths: when the checkout sits behind a symlinked path, argv[1]
+// keeps the symlinked spelling while import.meta.url is canonicalized, and a
+// naive string compare would never start the server.
+const isMain = (() => {
+  if (!process.argv[1]) {
+    return false;
+  }
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
 if (isMain) {
   if (authToken.length < 32) {
     console.error("MCP_AUTH_TOKEN must be set (>= 32 chars)");
