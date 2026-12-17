@@ -9,6 +9,11 @@ home="$HOME"
 agents="$home/Library/LaunchAgents"
 mkdir -p "$agents" "$home/Library/Logs/devin-computer-use"
 
+# The MCP service crashes in a launchd restart loop without its dependencies.
+export PATH="$home/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+npm ci
+printf '%s\n' "$(shasum -a 256 package-lock.json | cut -d' ' -f1)" > node_modules/.dcu-install-stamp
+
 sed "s|__HOME__|$home|g" scripts/launchd/ai.devin.computer-use-mcp.plist > "$agents/ai.devin.computer-use-mcp.plist"
 cp scripts/launchd/ai.devin.computer-use-keepawake.plist "$agents/ai.devin.computer-use-keepawake.plist"
 
