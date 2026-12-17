@@ -197,6 +197,37 @@ rm -rf "$HOME/Applications/Devin Computer Use.app" \
        "$HOME/Library/Application Support/DevinComputerUse"
 ```
 
+## Mac mini deployment & uptime
+
+On the always-on Mac mini the MCP runs as an HTTP server (`src/http-server.mjs`,
+`POST /mcp` plus `GET /healthz`, `POST /restart-helper` and `POST /deploy`,
+bearer-authenticated) under launchd job `ai.devin.computer-use-mcp`
+(`KeepAlive`, so `/deploy` — fetch, `git reset --hard origin/main`, `npm ci` —
+just exits and launchd respawns it on the new code).
+
+So a locked or sleeping machine can never block computer use, the server
+hardens the host on every start and re-asserts every 6h (`src/uptime.mjs`):
+
+- `defaults write com.apple.screensaver askForPassword -bool false` and
+  `askForPasswordDelay 0` — never require a password after the screensaver or
+  display sleep (without this the machine locks on inactivity and every action
+  fails until someone physically unlocks it)
+- `defaults -currentHost write com.apple.screensaver idleTime -int 0` — the
+  screensaver never starts
+- a `caffeinate -dims` LaunchAgent (`ai.devin.computer-use-keepawake`,
+  installed/reloaded automatically) — system, display and disk never idle-sleep
+- best-effort `sudo -n pmset -a sleep 0 displaysleep 0 autorestart 1` when
+  passwordless sudo exists
+- a watchdog that pings the helper app every 60s and force-restarts it (same
+  path as `POST /restart-helper`) after 3 consecutive failures, at most once
+  per 10 minutes
+
+To reprovision a machine: clone to `~/repos/devin-computer-use`, put
+`MCP_AUTH_TOKEN` in `~/.config/devin-computer-use/env`, then run
+`bash scripts/install-services.sh` (templates in `scripts/launchd/`). Also
+enable System Settings → Users & Groups → Automatic Login and lock nothing
+behind FileVault, or the machine waits for a password on boot.
+
 ## Benchmark
 
 `npm run bench` runs a scripted 10-step Chrome task through this server's tools
