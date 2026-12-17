@@ -6,6 +6,7 @@ import test from "node:test";
 
 import {
   createHelperWatchdog,
+  createProbePing,
   enforceNeverLock,
   ensureKeepAwakeAgent,
   KEEPAWAKE_LABEL,
@@ -13,6 +14,46 @@ import {
 } from "../src/uptime.mjs";
 
 const noop = () => {};
+
+test("probe ping uses its own no-launch connection and always closes it", async () => {
+  const instances = [];
+  class FakeClient {
+    constructor(opts) {
+      instances.push({ opts, closed: false, calls: [], fail: false });
+      this.me = instances.at(-1);
+    }
+    async request(method, params, opts) {
+      this.me.calls.push([method, opts]);
+      if (this.me.fail) throw new Error("timeout");
+    }
+    close() {
+      this.me.closed = true;
+    }
+  }
+  const ping = createProbePing({ socketPath: "/tmp/probe.sock", ClientClass: FakeClient });
+  await ping();
+  assert.equal(instances.length, 1);
+  assert.equal(instances[0].opts.launch, false);
+  assert.equal(instances[0].opts.socketPath, "/tmp/probe.sock");
+  assert.deepEqual(instances[0].calls, [["list_apps", { timeout: 10_000 }]]);
+  assert.equal(instances[0].closed, true);
+  // Even a failed ping must not leak the probe connection.
+  class FailingClient {
+    constructor(opts) {
+      instances.push({ opts, closed: false, calls: [] });
+      this.me = instances.at(-1);
+    }
+    async request() {
+      throw new Error("timeout");
+    }
+    close() {
+      this.me.closed = true;
+    }
+  }
+  const ping2 = createProbePing({ socketPath: "/tmp/probe.sock", ClientClass: FailingClient });
+  await assert.rejects(ping2);
+  assert.equal(instances[1].closed, true);
+});
 
 test("keepAwakePlist runs caffeinate -dims under KeepAlive", () => {
   const xml = keepAwakePlist();

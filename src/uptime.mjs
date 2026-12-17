@@ -10,6 +10,8 @@ import path from "node:path";
 import process from "node:process";
 import { promisify } from "node:util";
 
+import { HelperClient } from "./helper-client.mjs";
+
 const execFileAsync = promisify(execFile);
 
 export const KEEPAWAKE_LABEL = "ai.devin.computer-use-keepawake";
@@ -123,6 +125,23 @@ export async function ensureKeepAwakeAgent({
   }
 }
 
+// The helper serves each socket connection on its own thread but handles
+// requests serially per connection, and an app-approval prompt blocks that
+// connection until a human answers. Probing on the MCP server's shared
+// connection would then time out behind the prompt and the watchdog would
+// kill the helper mid-approval — so every ping opens its own short-lived
+// connection (launch: false; the watchdog owns relaunching).
+export function createProbePing({ socketPath, timeoutMs = 10_000, ClientClass = HelperClient } = {}) {
+  return async () => {
+    const probe = new ClientClass({ socketPath, launch: false });
+    try {
+      await probe.request("list_apps", {}, { timeout: timeoutMs });
+    } finally {
+      probe.close();
+    }
+  };
+}
+
 // Ping the helper on an interval; after enough consecutive failures, restart
 // the helper app (same path as POST /restart-helper), at most once per
 // cooldown window. `tick` is exported for tests; `start` wires the timer.
@@ -206,7 +225,7 @@ export async function startUptimeHardening({
   reenforce.unref?.();
 
   const watchdog = createHelperWatchdog({
-    ping: () => client.request("list_apps", {}, { timeout: 10_000 }),
+    ping: createProbePing({ socketPath: client.socketPath }),
     restart: restartHelper,
     log,
   });
