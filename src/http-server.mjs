@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { execFile } from "node:child_process";
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -24,10 +24,6 @@ import { startUptimeHardening } from "./uptime.mjs";
 const host = process.env.MCP_HOST || "127.0.0.1";
 const port = Number(process.env.MCP_PORT || 18801);
 const authToken = (process.env.MCP_AUTH_TOKEN || "").trim();
-if (authToken.length < 32) {
-  console.error("MCP_AUTH_TOKEN must be set (>= 32 chars)");
-  process.exit(1);
-}
 const allowedHosts = new Set(
   (process.env.MCP_ALLOWED_HOSTS || "")
     .split(",")
@@ -139,6 +135,33 @@ const deployEnv = {
 };
 let deployInFlight = false;
 
+// npm ci wipes node_modules on every run, so the stamp file can only exist
+// after a completed install. A missing or stale stamp means dependencies do
+// not match the lockfile even when HEAD is unchanged — e.g. a retry after a
+// failed npm ci, which a HEAD comparison alone would wrongly skip.
+function lockfileHash(repoDir, fsImpl = fs) {
+  return createHash("sha256").update(fsImpl.readFileSync(path.join(repoDir, "package-lock.json"))).digest("hex");
+}
+
+const installStampPath = (repoDir) => path.join(repoDir, "node_modules", ".dcu-install-stamp");
+
+export function installNeeded({ repoDir, updated, fsImpl = fs } = {}) {
+  let lockHash;
+  try {
+    lockHash = lockfileHash(repoDir, fsImpl);
+  } catch {
+    // No lockfile: fall back to HEAD-change-only behavior.
+    return updated;
+  }
+  let stamp = null;
+  try {
+    stamp = fsImpl.readFileSync(installStampPath(repoDir), "utf8").trim();
+  } catch {
+    // never installed, or npm ci wiped node_modules before failing
+  }
+  return updated || stamp !== lockHash;
+}
+
 async function deployFromOriginMain() {
   if (deployInFlight) {
     const err = new Error("Deploy already in progress");
@@ -153,8 +176,13 @@ async function deployFromOriginMain() {
     await git(["reset", "--hard", "origin/main"]);
     const head = (await git(["rev-parse", "HEAD"])).stdout.trim();
     const updated = head !== previousHead;
-    if (updated) {
+    if (installNeeded({ repoDir, updated })) {
       await execFileAsync("npm", ["ci"], { cwd: repoDir, env: deployEnv, timeout: 120000 });
+      try {
+        fs.writeFileSync(installStampPath(repoDir), `${lockfileHash(repoDir)}\n`);
+      } catch (err) {
+        console.error(`deploy: could not write install stamp: ${err.message}`);
+      }
     }
     return { ok: true, previousHead, head, updated, restarting: true };
   } finally {
@@ -253,14 +281,7 @@ const httpServer = http.createServer(async (req, res) => {
   }
 });
 
-const hardening = await startUptimeHardening({
-  client,
-  restartHelper: restartHelperApp,
-});
-
-httpServer.listen(port, host, () => {
-  console.log(`devin-computer-use HTTP MCP listening on http://${host}:${port}/mcp (${allTools.length} tools)`);
-});
+let hardening = { stop: () => {} };
 
 const shutdown = () => {
   hardening.stop();
@@ -270,5 +291,20 @@ const shutdown = () => {
     process.exit(0);
   });
 };
-process.once("SIGINT", shutdown);
-process.once("SIGTERM", shutdown);
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  if (authToken.length < 32) {
+    console.error("MCP_AUTH_TOKEN must be set (>= 32 chars)");
+    process.exit(1);
+  }
+  hardening = await startUptimeHardening({
+    client,
+    restartHelper: restartHelperApp,
+  });
+  httpServer.listen(port, host, () => {
+    console.log(`devin-computer-use HTTP MCP listening on http://${host}:${port}/mcp (${allTools.length} tools)`);
+  });
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
+}
