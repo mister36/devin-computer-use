@@ -310,13 +310,22 @@ if (isMain) {
     console.error("MCP_AUTH_TOKEN must be set (>= 32 chars)");
     process.exit(1);
   }
-  hardening = await startUptimeHardening({
-    client,
-    restartHelper: restartHelperApp,
-  });
+  // Listen first: hardening must never delay or take down the MCP endpoint.
+  // It runs async and logs each step, so a hung or failing enforcement step
+  // shows up in the launchd log while computer use stays up.
   httpServer.listen(port, host, () => {
     console.log(`devin-computer-use HTTP MCP listening on http://${host}:${port}/mcp (${allTools.length} tools)`);
   });
+  void (async () => {
+    try {
+      hardening = await startUptimeHardening({
+        client,
+        restartHelper: restartHelperApp,
+      });
+    } catch (error) {
+      console.error(`uptime: hardening failed: ${error.message}`);
+    }
+  })();
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
 }

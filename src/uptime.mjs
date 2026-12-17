@@ -210,8 +210,11 @@ export async function startUptimeHardening({
 
   const runOnce = async () => {
     try {
+      log("uptime: enforcing never-lock settings");
       await enforceNeverLock({ exec, platform, log });
+      log("uptime: ensuring keep-awake agent");
       await ensureKeepAwakeAgent({ exec, home, platform, log });
+      log("uptime: enforcement pass complete");
     } catch (error) {
       log(`uptime: enforcement error: ${error.message}`);
     }
