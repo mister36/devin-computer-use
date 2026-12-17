@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>ai.devin.computer-use-mcp</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>-c</string>
+    <string>set -a; source "__HOME__/.config/devin-computer-use/env"; set +a; exec __HOME__/.local/bin/node __HOME__/repos/devin-computer-use/src/http-server.mjs</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/devin-computer-use/ai.devin.computer-use-mcp.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/devin-computer-use/ai.devin.computer-use-mcp.err.log</string>
+</dict>
+</plist>

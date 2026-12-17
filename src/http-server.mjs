@@ -1,0 +1,274 @@
+#!/usr/bin/env node
+
+import { execFile } from "node:child_process";
+import { timingSafeEqual } from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+
+import { BrowserClient, defaultBrowserSocketPath } from "./browser-client.mjs";
+import { createBrowserTools } from "./browser-tools.mjs";
+import { HelperClient, defaultSocketPath } from "./helper-client.mjs";
+import { createTools } from "./tools.mjs";
+import { startUptimeHardening } from "./uptime.mjs";
+
+const host = process.env.MCP_HOST || "127.0.0.1";
+const port = Number(process.env.MCP_PORT || 18801);
+const authToken = (process.env.MCP_AUTH_TOKEN || "").trim();
+if (authToken.length < 32) {
+  console.error("MCP_AUTH_TOKEN must be set (>= 32 chars)");
+  process.exit(1);
+}
+const allowedHosts = new Set(
+  (process.env.MCP_ALLOWED_HOSTS || "")
+    .split(",")
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean),
+);
+
+const socketPath = process.env.DEVIN_COMPUTER_USE_SOCKET || defaultSocketPath();
+const browserSocketPath = process.env.DEVIN_BROWSER_SOCKET || defaultBrowserSocketPath();
+
+const client = new HelperClient({ socketPath });
+const browserClient = new BrowserClient({ socketPath: browserSocketPath });
+const allTools = [...createTools(client), ...createBrowserTools(browserClient)];
+
+function createMcpServer() {
+  const server = new McpServer({
+    name: "computer-use",
+    version: "0.1.0",
+  });
+  for (const tool of allTools) {
+    server.registerTool(
+      tool.name,
+      {
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+      },
+      (params) => tool.handler(params ?? {}),
+    );
+  }
+  return server;
+}
+
+function checkBearer(req) {
+  const header = req.headers.authorization || "";
+  if (!header.startsWith("Bearer ")) return false;
+  const given = Buffer.from(header.slice(7));
+  const expected = Buffer.from(authToken);
+  if (given.length !== expected.length) return false;
+  return timingSafeEqual(given, expected);
+}
+
+function checkHost(req) {
+  if (allowedHosts.size === 0) return true;
+  const rawHost = (req.headers.host || "").toLowerCase().split(":")[0];
+  return rawHost === "127.0.0.1" || rawHost === "localhost" || allowedHosts.has(rawHost);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > 10 * 1024 * 1024) {
+        reject(new Error("Body too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8");
+      if (!raw.trim()) return resolve(undefined);
+      try {
+        resolve(JSON.parse(raw));
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+async function restartHelperApp() {
+  const helperApp = path.join(os.homedir(), "Applications", "Devin Computer Use.app");
+  try {
+    client.close();
+  } catch {
+    // ignore
+  }
+  try {
+    await execFileAsync("/usr/bin/pkill", ["-9", "-f", "Devin Computer Use.app/Contents/MacOS/"]);
+  } catch {
+    // process may not be running
+  }
+  try {
+    fs.unlinkSync(socketPath);
+  } catch {
+    // socket may not exist
+  }
+  await new Promise((r) => setTimeout(r, 800));
+  await execFileAsync("/usr/bin/open", ["-a", helperApp]);
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(socketPath)) {
+      await new Promise((r) => setTimeout(r, 400));
+      return true;
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return fs.existsSync(socketPath);
+}
+
+const repoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const userLocalBin = path.join(os.homedir(), ".local", "bin");
+const deployEnv = {
+  ...process.env,
+  PATH: `${userLocalBin}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${process.env.PATH || ""}`,
+};
+let deployInFlight = false;
+
+async function deployFromOriginMain() {
+  if (deployInFlight) {
+    const err = new Error("Deploy already in progress");
+    err.statusCode = 409;
+    throw err;
+  }
+  deployInFlight = true;
+  try {
+    const git = (args) => execFileAsync("/usr/bin/git", args, { cwd: repoDir, env: deployEnv, timeout: 60000 });
+    const previousHead = (await git(["rev-parse", "HEAD"])).stdout.trim();
+    await git(["fetch", "origin", "main"]);
+    await git(["reset", "--hard", "origin/main"]);
+    const head = (await git(["rev-parse", "HEAD"])).stdout.trim();
+    const updated = head !== previousHead;
+    if (updated) {
+      await execFileAsync("npm", ["ci"], { cwd: repoDir, env: deployEnv, timeout: 120000 });
+    }
+    return { ok: true, previousHead, head, updated, restarting: true };
+  } finally {
+    deployInFlight = false;
+  }
+}
+
+const httpServer = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
+
+    if (!checkHost(req)) {
+      res.writeHead(421, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "Invalid Host header" }));
+      return;
+    }
+
+    if (url.pathname === "/healthz" && req.method === "GET") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, tools: allTools.length }));
+      return;
+    }
+
+    if (url.pathname === "/restart-helper" && req.method === "POST") {
+      if (!checkBearer(req)) {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
+      const socketReady = await restartHelperApp();
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, restarted: true, socketReady }));
+      return;
+    }
+
+    if (url.pathname === "/deploy" && req.method === "POST") {
+      if (!checkBearer(req)) {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
+      try {
+        const result = await deployFromOriginMain();
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(result));
+        setTimeout(() => shutdown(), 250);
+      } catch (err) {
+        const code = err?.statusCode || 500;
+        res.writeHead(code, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: err?.message || "Deploy failed" }));
+      }
+      return;
+    }
+
+    if (url.pathname !== "/mcp") {
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "Not found" }));
+      return;
+    }
+
+    if (!checkBearer(req)) {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "Unauthorized" }));
+      return;
+    }
+
+    if (req.method === "POST") {
+      const body = await readJsonBody(req);
+      const server = createMcpServer();
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+      });
+      res.on("close", () => {
+        void transport.close();
+        void server.close();
+      });
+      await server.connect(transport);
+      await transport.handleRequest(req, res, body);
+      return;
+    }
+
+    if (req.method === "GET" || req.method === "DELETE") {
+      res.writeHead(405, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "Method not allowed in stateless mode" }));
+      return;
+    }
+
+    res.writeHead(405, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "Method not allowed" }));
+  } catch (err) {
+    console.error("request error:", err);
+    if (!res.headersSent) {
+      res.writeHead(500, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "Internal server error" }));
+    }
+  }
+});
+
+const hardening = await startUptimeHardening({
+  client,
+  restartHelper: restartHelperApp,
+});
+
+httpServer.listen(port, host, () => {
+  console.log(`devin-computer-use HTTP MCP listening on http://${host}:${port}/mcp (${allTools.length} tools)`);
+});
+
+const shutdown = () => {
+  hardening.stop();
+  httpServer.close(() => {
+    client.close();
+    browserClient.close();
+    process.exit(0);
+  });
+};
+process.once("SIGINT", shutdown);
+process.once("SIGTERM", shutdown);
