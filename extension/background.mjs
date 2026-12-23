@@ -1,12 +1,93 @@
 import { BrowserController, BrowserTaskError } from "./controller.mjs";
 
-export function registerBackground(chromeApi, controller = new BrowserController(chromeApi)) {
+const RECONNECT_BASE_MS = 500;
+const RECONNECT_MAX_MS = 30_000;
+const RECONNECT_ALARM = "devin-browser-reconnect";
+const RECONNECT_ALARM_MINUTES = 0.5;
+const STABLE_CONNECTION_MS = 5_000;
+const RELOAD_REPLY_FLUSH_MS = 50;
+const RELOAD_GRACE_MS = 150;
+
+export function registerBackground(
+  chromeApi,
+  controller = new BrowserController(chromeApi),
+  {
+    autoConnectDefault = true,
+    reconnectBaseMs = RECONNECT_BASE_MS,
+    reconnectMaxMs = RECONNECT_MAX_MS,
+    stableConnectionMs = STABLE_CONNECTION_MS,
+    reloadReplyFlushMs = RELOAD_REPLY_FLUSH_MS,
+    reloadGraceMs = RELOAD_GRACE_MS,
+    setTimeoutFn = setTimeout,
+    clearTimeoutFn = clearTimeout,
+  } = {},
+) {
   let port = null;
   let lastError = null;
-  const settingsReady = chromeApi.storage.local.get("autoApprove").then(
-    (s) => controller.setAutoApprove(s?.autoApprove === true),
+  let autoConnect = autoConnectDefault;
+  let autoConnectOverridden = false;
+  let reloading = false;
+  let reconnectTimer = null;
+  let stableTimer = null;
+  let reconnectDelayMs = reconnectBaseMs;
+
+  const settingsReady = chromeApi.storage.local.get(["autoApprove", "autoConnect"]).then(
+    (s) => {
+      controller.setAutoApprove(s?.autoApprove === true);
+      if (!autoConnectOverridden && typeof s?.autoConnect === "boolean") {
+        autoConnect = s.autoConnect;
+      }
+    },
     () => {},
   );
+
+  function clearReconnectTimer() {
+    if (reconnectTimer !== null) {
+      clearTimeoutFn(reconnectTimer);
+      reconnectTimer = null;
+    }
+    try {
+      chromeApi.alarms?.clear?.(RECONNECT_ALARM);
+    } catch {
+    }
+  }
+
+  function clearStableTimer() {
+    if (stableTimer !== null) {
+      clearTimeoutFn(stableTimer);
+      stableTimer = null;
+    }
+  }
+
+  function scheduleReconnect() {
+    if (!autoConnect || reloading || port || reconnectTimer !== null) {
+      return;
+    }
+    const delay = reconnectDelayMs;
+    reconnectDelayMs = Math.min(reconnectDelayMs * 2, reconnectMaxMs);
+    try {
+      chromeApi.alarms?.create?.(RECONNECT_ALARM, {
+        delayInMinutes: Math.max(RECONNECT_ALARM_MINUTES, delay / 60_000),
+      });
+    } catch {
+    }
+    reconnectTimer = setTimeoutFn(() => {
+      reconnectTimer = null;
+      if (autoConnect && !reloading && !port && !connect()) {
+        scheduleReconnect();
+      }
+    }, delay);
+    reconnectTimer?.unref?.();
+  }
+
+  function ensureConnected() {
+    if (!autoConnect || reloading || port) {
+      return;
+    }
+    if (!connect()) {
+      scheduleReconnect();
+    }
+  }
 
   function updateBadge() {
     const tasks = controller.listTasks();
@@ -25,6 +106,7 @@ export function registerBackground(chromeApi, controller = new BrowserController
       return;
     }
     port = null;
+    clearStableTimer();
     try {
       target?.disconnect();
     } catch {
@@ -47,11 +129,26 @@ export function registerBackground(chromeApi, controller = new BrowserController
     if (!message || typeof message !== "object" || target !== port) {
       return;
     }
+    reconnectDelayMs = reconnectBaseMs;
     if (message.method === "session_end" && typeof message.sessionId === "string") {
       settingsReady.then(() => controller.endSession(message.sessionId)).finally(updateBadge);
       return;
     }
     if (typeof message.id !== "string" || typeof message.method !== "string") {
+      return;
+    }
+    if (message.method === "extension_reload") {
+      reloading = true;
+      clearReconnectTimer();
+      post(target, { id: message.id, result: { reloading: true } });
+      const flushTimer = setTimeoutFn(() => {
+        dropPort(target);
+        const graceTimer = setTimeoutFn(() => {
+          chromeApi.runtime.reload?.();
+        }, reloadGraceMs);
+        graceTimer?.unref?.();
+      }, reloadReplyFlushMs);
+      flushTimer?.unref?.();
       return;
     }
     settingsReady
@@ -73,13 +170,18 @@ export function registerBackground(chromeApi, controller = new BrowserController
     }
     lastError = error || "The native host disconnected.";
     port = null;
+    clearStableTimer();
     controller.stopAll().finally(updateBadge);
+    if (autoConnect && !reloading) {
+      scheduleReconnect();
+    }
   }
 
   function connect() {
     if (port) {
       return true;
     }
+    clearReconnectTimer();
     lastError = null;
     let opened;
     try {
@@ -89,12 +191,22 @@ export function registerBackground(chromeApi, controller = new BrowserController
       return false;
     }
     port = opened;
+    clearStableTimer();
+    stableTimer = setTimeoutFn(() => {
+      stableTimer = null;
+      if (port === opened) {
+        reconnectDelayMs = reconnectBaseMs;
+      }
+    }, stableConnectionMs);
+    stableTimer?.unref?.();
     opened.onMessage.addListener((message) => onNativeMessage(opened, message));
     opened.onDisconnect.addListener(() => onNativeDisconnect(opened));
     return true;
   }
 
   function disconnect() {
+    clearReconnectTimer();
+    clearStableTimer();
     const current = port;
     port = null;
     controller.stopAll().finally(updateBadge);
@@ -131,9 +243,20 @@ export function registerBackground(chromeApi, controller = new BrowserController
     };
     switch (message.type) {
       case "connect":
-        return respond((async () => ({ connected: connect(), lastError }))());
+        return respond((async () => {
+          autoConnect = true;
+          autoConnectOverridden = true;
+          reconnectDelayMs = reconnectBaseMs;
+          clearReconnectTimer();
+          await chromeApi.storage.local.set({ autoConnect: true }).catch(() => {});
+          return { connected: connect(), lastError };
+        })());
       case "disconnect":
         return respond((async () => {
+          autoConnect = false;
+          autoConnectOverridden = true;
+          clearReconnectTimer();
+          await chromeApi.storage.local.set({ autoConnect: false }).catch(() => {});
           disconnect();
           return { connected: false };
         })());
@@ -167,6 +290,7 @@ export function registerBackground(chromeApi, controller = new BrowserController
           lastError,
           tasks: controller.listTasks(),
           autoApprove: controller.autoApprove,
+          autoConnect,
         })));
       default:
         return respond(Promise.reject(
@@ -175,7 +299,20 @@ export function registerBackground(chromeApi, controller = new BrowserController
     }
   });
 
+  chromeApi.runtime.onStartup?.addListener(() => {
+    void settingsReady.then(ensureConnected);
+  });
+  chromeApi.runtime.onInstalled?.addListener(() => {
+    void settingsReady.then(ensureConnected);
+  });
+  chromeApi.alarms?.onAlarm?.addListener((alarm) => {
+    if (alarm?.name === RECONNECT_ALARM) {
+      void settingsReady.then(ensureConnected);
+    }
+  });
+
   updateBadge();
+  void settingsReady.then(ensureConnected);
   return { controller, connect, disconnect };
 }
 

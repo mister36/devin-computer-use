@@ -162,7 +162,57 @@ export function installNeeded({ repoDir, updated, fsImpl = fs } = {}) {
   return updated || stamp !== lockHash;
 }
 
-async function deployFromOriginMain() {
+const EXTENSION_RELOAD_FILES = new Set([
+  "src/browser-host.mjs",
+  "src/browser-protocol.mjs",
+]);
+
+const extensionReloadPendingPath = (dir) => path.join(dir, ".git", "dcu-extension-reload-pending");
+
+export function markExtensionReloadPending(dir, fsImpl = fs) {
+  try {
+    fsImpl.writeFileSync(extensionReloadPendingPath(dir), `${Date.now()}\n`);
+  } catch (err) {
+    console.error(`deploy: could not write extension reload marker: ${err.message}`);
+  }
+}
+
+export function hasPendingExtensionReload(dir, fsImpl = fs) {
+  try {
+    return fsImpl.existsSync(extensionReloadPendingPath(dir));
+  } catch {
+    return false;
+  }
+}
+
+export function clearExtensionReloadPending(dir, fsImpl = fs) {
+  try {
+    fsImpl.rmSync(extensionReloadPendingPath(dir), { force: true });
+  } catch {
+    // ignore
+  }
+}
+
+export function extensionReloadNeeded(changedFiles) {
+  if (!Array.isArray(changedFiles)) {
+    return false;
+  }
+  return changedFiles.some((file) => (
+    typeof file === "string"
+    && (file.startsWith("extension/") || EXTENSION_RELOAD_FILES.has(file))
+  ));
+}
+
+export async function requestExtensionReload(clientImpl = browserClient, { timeoutMs = 5000 } = {}) {
+  try {
+    await clientImpl.request("extension_reload", {}, { timeout: timeoutMs });
+    return { reloaded: true };
+  } catch (err) {
+    return { reloaded: false, error: err?.message || String(err) };
+  }
+}
+
+async function deployFromOriginMain({ reloadExtension = false } = {}) {
   if (deployInFlight) {
     const err = new Error("Deploy already in progress");
     err.statusCode = 409;
@@ -176,6 +226,18 @@ async function deployFromOriginMain() {
     await git(["reset", "--hard", "origin/main"]);
     const head = (await git(["rev-parse", "HEAD"])).stdout.trim();
     const updated = head !== previousHead;
+    let changedFiles = [];
+    if (updated) {
+      try {
+        const diff = await git(["diff", "--name-only", previousHead, head]);
+        changedFiles = diff.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+      } catch (err) {
+        console.error(`deploy: could not inspect changed files: ${err.message}`);
+      }
+      if (extensionReloadNeeded(changedFiles)) {
+        markExtensionReloadPending(repoDir);
+      }
+    }
     if (installNeeded({ repoDir, updated })) {
       await execFileAsync("npm", ["ci"], { cwd: repoDir, env: deployEnv, timeout: 120000 });
       try {
@@ -184,7 +246,20 @@ async function deployFromOriginMain() {
         console.error(`deploy: could not write install stamp: ${err.message}`);
       }
     }
-    return { ok: true, previousHead, head, updated, restarting: true };
+    const shouldReloadExtension = reloadExtension
+      || extensionReloadNeeded(changedFiles)
+      || hasPendingExtensionReload(repoDir);
+    const result = { ok: true, previousHead, head, updated, extensionReloaded: false, restarting: true };
+    if (shouldReloadExtension) {
+      const ext = await requestExtensionReload(browserClient);
+      result.extensionReloaded = ext.reloaded;
+      if (ext.reloaded) {
+        clearExtensionReloadPending(repoDir);
+      } else if (ext.error) {
+        result.extensionReloadError = ext.error;
+      }
+    }
+    return result;
   } finally {
     deployInFlight = false;
   }
@@ -218,6 +293,25 @@ const httpServer = http.createServer(async (req, res) => {
       return;
     }
 
+    if (url.pathname === "/reload-extension" && req.method === "POST") {
+      if (!checkBearer(req)) {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
+      const ext = await requestExtensionReload(browserClient);
+      if (ext.reloaded) {
+        clearExtensionReloadPending(repoDir);
+      }
+      res.writeHead(ext.reloaded ? 200 : 503, { "content-type": "application/json" });
+      res.end(JSON.stringify(
+        ext.reloaded
+          ? { ok: true, reloading: true }
+          : { ok: false, reloading: false, error: ext.error || "Extension reload failed" },
+      ));
+      return;
+    }
+
     if (url.pathname === "/deploy" && req.method === "POST") {
       if (!checkBearer(req)) {
         res.writeHead(401, { "content-type": "application/json" });
@@ -225,7 +319,9 @@ const httpServer = http.createServer(async (req, res) => {
         return;
       }
       try {
-        const result = await deployFromOriginMain();
+        const forceReload = url.searchParams.get("reloadExtension") === "1"
+          || url.searchParams.get("reloadExtension") === "true";
+        const result = await deployFromOriginMain({ reloadExtension: forceReload });
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify(result));
         setTimeout(() => shutdown(), 250);
