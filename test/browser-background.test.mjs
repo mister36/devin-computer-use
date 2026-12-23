@@ -10,10 +10,20 @@ const POPUP = { id: "extid", url: "chrome-extension://extid/popup.html" };
 
 function fakeChromeApi({ storage = {}, storageGate, connectNativeImpl } = {}) {
   const store = { ...storage };
-  const listeners = { message: [], startup: [], installed: [] };
+  const listeners = { message: [], startup: [], installed: [], alarm: [] };
+  const alarms = new Map();
   const ports = [];
   let reloadCalls = 0;
   const api = {
+    alarms: {
+      create: (name, info) => {
+        alarms.set(name, info);
+      },
+      clear: (name) => {
+        alarms.delete(name);
+      },
+      onAlarm: { addListener: (fn) => listeners.alarm.push(fn) },
+    },
     storage: {
       local: {
         get: async (key) => {
@@ -119,6 +129,7 @@ function fakeChromeApi({ storage = {}, storageGate, connectNativeImpl } = {}) {
     send,
     store,
     listeners,
+    alarms,
     get reloadCalls() {
       return reloadCalls;
     },
@@ -371,4 +382,33 @@ test("extension_reload replies, drops port, skips reconnect, and calls chrome.ru
   assert.equal(fake.reloadCalls, 1);
   // Must not have spawned a reconnect port while reloading.
   assert.equal(ports.length, 1);
+});
+
+test("reconnect alarm survives service worker suspension and clears on connect/disconnect", async () => {
+  const { api, ports, send, listeners, alarms } = fakeChromeApi();
+  const controller = new BrowserController(api, { sleep: async () => {} });
+  registerBackground(api, controller, {
+    reconnectBaseMs: 30_000,
+    reconnectMaxMs: 30_000,
+    setTimeoutFn: () => ({ unref() {} }),
+    clearTimeoutFn: () => {},
+  });
+
+  await send({ type: "status" });
+  assert.equal(ports.length, 1);
+  assert.equal(alarms.size, 0);
+
+  // Unexpected disconnect schedules the alarm backstop.
+  ports[0].listeners.disconnect.forEach((fn) => fn());
+  assert.equal(alarms.has("devin-browser-reconnect"), true);
+
+  // Firing the alarm reconnects and clears the alarm.
+  listeners.alarm.forEach((fn) => fn({ name: "devin-browser-reconnect" }));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(ports.length, 2);
+  assert.equal(alarms.has("devin-browser-reconnect"), false);
+
+  // Explicit disconnect leaves no reconnect alarm behind.
+  await send({ type: "disconnect" });
+  assert.equal(alarms.has("devin-browser-reconnect"), false);
 });

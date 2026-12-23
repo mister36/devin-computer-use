@@ -2,6 +2,8 @@ import { BrowserController, BrowserTaskError } from "./controller.mjs";
 
 const RECONNECT_BASE_MS = 500;
 const RECONNECT_MAX_MS = 30_000;
+const RECONNECT_ALARM = "devin-browser-reconnect";
+const RECONNECT_ALARM_MINUTES = 0.5;
 const STABLE_CONNECTION_MS = 5_000;
 const RELOAD_REPLY_FLUSH_MS = 50;
 const RELOAD_GRACE_MS = 150;
@@ -44,6 +46,10 @@ export function registerBackground(
       clearTimeoutFn(reconnectTimer);
       reconnectTimer = null;
     }
+    try {
+      chromeApi.alarms?.clear?.(RECONNECT_ALARM);
+    } catch {
+    }
   }
 
   function clearStableTimer() {
@@ -59,6 +65,12 @@ export function registerBackground(
     }
     const delay = reconnectDelayMs;
     reconnectDelayMs = Math.min(reconnectDelayMs * 2, reconnectMaxMs);
+    try {
+      chromeApi.alarms?.create?.(RECONNECT_ALARM, {
+        delayInMinutes: Math.max(RECONNECT_ALARM_MINUTES, delay / 60_000),
+      });
+    } catch {
+    }
     reconnectTimer = setTimeoutFn(() => {
       reconnectTimer = null;
       if (autoConnect && !reloading && !port && !connect()) {
@@ -292,6 +304,11 @@ export function registerBackground(
   });
   chromeApi.runtime.onInstalled?.addListener(() => {
     void settingsReady.then(ensureConnected);
+  });
+  chromeApi.alarms?.onAlarm?.addListener((alarm) => {
+    if (alarm?.name === RECONNECT_ALARM) {
+      void settingsReady.then(ensureConnected);
+    }
   });
 
   updateBadge();
