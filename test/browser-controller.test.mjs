@@ -1261,6 +1261,10 @@ test("browser_batch supports observe:false, zero jitter, validation, and stops o
     taskId, tabId, observationId: s3.observationId,
     actions: [{ type: "wait", ms: 4000 }, { type: "wait", ms: 4000 }, { type: "wait", ms: 4000 }],
   }), "invalid_params");
+  await rejects(controller.request(SESSION_A, "browser_batch", {
+    taskId, tabId, observationId: s3.observationId, minDelayMs: 2000, maxDelayMs: 2000,
+    actions: Array.from({ length: 7 }, () => ({ type: "press_key", key: "Tab" })),
+  }), "invalid_params");
 });
 
 test("browser_form_fill fills fields with jitter, supports submit and observe:false, and surfaces field_not_found", async () => {
@@ -1326,6 +1330,11 @@ test("browser_form_fill fills fields with jitter, supports submit and observe:fa
   assert.equal(submitted.submitted, true);
   assert.equal(submitted.screenshot, undefined);
   assert.ok(fx.sent.some((c) => c.method === "Input.dispatchKeyEvent" && c.params.key === "Enter"));
+
+  await rejects(controller.request(SESSION_A, "browser_form_fill", {
+    taskId, tabId, minDelayMs: 2000, maxDelayMs: 2000,
+    fields: Array.from({ length: 7 }, (_, i) => ({ selector: `#f${i}`, value: "x" })),
+  }), "invalid_params");
 
   failMissing = true;
   await rejects(controller.request(SESSION_A, "browser_form_fill", {

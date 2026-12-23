@@ -1457,6 +1457,20 @@ export class BrowserController {
       }
     });
 
+    let jitterGaps = 0;
+    for (let i = 1; i < validated.length; i += 1) {
+      if (validated[i - 1].type !== "wait" && validated[i].type !== "wait") {
+        jitterGaps += 1;
+      }
+    }
+    const worstCaseDelayMs = totalWait + jitterGaps * jitter.maxDelayMs;
+    if (worstCaseDelayMs > MAX_BATCH_TOTAL_WAIT_MS) {
+      throw new BrowserTaskError(
+        "invalid_params",
+        `Total worst-case batch delay (waits + jitter) cannot exceed ${MAX_BATCH_TOTAL_WAIT_MS}ms.`,
+      );
+    }
+
     const task = this.#ownTask(sessionId, taskId, { active: true });
     const { record } = await this.#guardTab(task, tabId);
     const observation = this.#takeObservation(task, record, observationId);
@@ -1567,6 +1581,14 @@ export class BrowserController {
         clear: field.clear !== false,
       };
     });
+
+    const jitterGaps = (validated.length - 1) + (submit || submitSelector ? 1 : 0);
+    if (jitterGaps * jitter.maxDelayMs > MAX_BATCH_TOTAL_WAIT_MS) {
+      throw new BrowserTaskError(
+        "invalid_params",
+        `Total worst-case form_fill jitter delay cannot exceed ${MAX_BATCH_TOTAL_WAIT_MS}ms.`,
+      );
+    }
 
     const task = this.#ownTask(sessionId, taskId, { active: true });
     const { record } = await this.#guardTab(task, tabId);
