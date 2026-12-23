@@ -444,6 +444,13 @@ export function pageFillField(spec) {
     const desired = typeof spec.value === "boolean"
       ? spec.value
       : ["true", "1", "on", "yes"].includes(norm(spec.value));
+    if (type === "radio" && !desired && Boolean(el.checked)) {
+      return {
+        ok: false,
+        error: "radio_cannot_uncheck",
+        target: spec.selector || spec.name || spec.label || "",
+      };
+    }
     if (Boolean(el.checked) !== desired) {
       if (typeof el.click === "function") {
         el.click();

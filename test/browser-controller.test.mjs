@@ -1381,12 +1381,21 @@ test("pageFillField locates and updates input, select, checkbox, and contentedit
     attrs: { contenteditable: "true" },
     appendChild(node) { appended.push(node); this.textContent += node.data; },
   });
-  const all = [email, role, hiddenAgree, agree, bio];
+  const radio = makeEl({
+    id: "plan-pro",
+    tagName: "INPUT",
+    type: "radio",
+    checked: true,
+    attrs: { name: "plan" },
+    click() { events.push("radio:click"); },
+  });
+  const all = [email, role, hiddenAgree, agree, bio, radio];
   const prevDoc = globalThis.document;
   globalThis.document = {
     createTextNode: (data) => ({ nodeType: 3, data }),
     querySelector: (sel) => {
       if (sel === "#bio") return bio;
+      if (sel === "#plan-pro") return radio;
       if (sel === '[name="role"]') return role;
       if (sel === '[name="agree"]') return hiddenAgree;
       return null;
@@ -1409,6 +1418,8 @@ test("pageFillField locates and updates input, select, checkbox, and contentedit
     assert.equal(bio.textContent, "hi there");
     assert.equal(appended.length, 1);
     assert.equal(appended[0].data, " there");
+    assert.equal(pageFillField({ selector: "#plan-pro", value: false }).error, "radio_cannot_uncheck");
+    assert.ok(!events.includes("radio:click"));
     assert.equal(pageFillField({ selector: "#missing", value: "x" }).error, "field_not_found");
     assert.ok(events.includes("email:input"));
     assert.ok(events.includes("role:change"));
