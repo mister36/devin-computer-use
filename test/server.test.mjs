@@ -87,7 +87,7 @@ test("server registers native and browser tools and exits on stdin EOF", async (
     assert.ok(names.includes(native), native);
   }
   const browser = names.filter((n) => n.startsWith("browser_"));
-  assert.equal(browser.length, 11);
+  assert.equal(browser.length, 15);
   child.stdin.end();
   const { code } = await waitExit();
   assert.equal(code, 0);
