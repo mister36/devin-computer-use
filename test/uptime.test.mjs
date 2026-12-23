@@ -436,3 +436,31 @@ test("mcp-watchdog.sh loads MCP_HOST and MCP_PORT from env file", (t) => {
   });
   assert.match(fs.readFileSync(curlLog, "utf8"), /http:\/\/127\.0\.0\.2:19999\/healthz/);
 });
+
+test("mcp-watchdog.sh brackets IPv6 MCP_HOST and tolerates unset vars in env file", (t) => {
+  const dir = tempHome(t);
+  const envDir = path.join(dir, ".config", "devin-computer-use");
+  fs.mkdirSync(envDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(envDir, "env"),
+    'EXTRA_VAR="$UNSET_WATCHDOG_TEST_VAR"\nMCP_HOST=::1\nMCP_PORT=19998\n',
+  );
+  const curlLog = path.join(dir, "curl.log");
+  const { curlBin, launchctlBin } = setupFakeWatchdogBins(t, {
+    curlScript: `echo "$*" >> "${curlLog}"\nexit 0`,
+    launchctlScript: "exit 0",
+  });
+  execFileSync("/bin/bash", [path.join(repoRoot, "scripts", "mcp-watchdog.sh")], {
+    env: {
+      ...process.env,
+      HOME: dir,
+      WATCHDOG_CURL_BIN: curlBin,
+      WATCHDOG_LAUNCHCTL_BIN: launchctlBin,
+      WATCHDOG_UID: "501",
+      WATCHDOG_INTERVAL_SECS: "0",
+      WATCHDOG_MAX_TICKS: "1",
+    },
+    encoding: "utf8",
+  });
+  assert.match(fs.readFileSync(curlLog, "utf8"), /http:\/\/\[::1\]:19998\/healthz/);
+});
