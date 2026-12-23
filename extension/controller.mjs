@@ -483,8 +483,14 @@ export function pageFillField(spec) {
     el.dispatchEvent?.(new Event("input", { bubbles: true }));
     el.dispatchEvent?.(new Event("change", { bubbles: true }));
   } else if (el.isContentEditable || el.getAttribute?.("contenteditable") === "true" || el.getAttribute?.("role") === "textbox") {
-    const next = spec.clear === false ? `${el.textContent ?? ""}${String(spec.value ?? "")}` : String(spec.value ?? "");
-    el.textContent = next;
+    const str = String(spec.value ?? "");
+    if (spec.clear === false && typeof el.appendChild === "function" && typeof document.createTextNode === "function") {
+      el.appendChild(document.createTextNode(str));
+    } else if (spec.clear === false) {
+      el.textContent = `${el.textContent ?? ""}${str}`;
+    } else {
+      el.textContent = str;
+    }
     el.dispatchEvent?.(new Event("input", { bubbles: true }));
   } else {
     return { ok: false, error: "unsupported_field", target: tag };

@@ -1371,10 +1371,19 @@ test("pageFillField locates and updates input, select, checkbox, and contentedit
     attrs: { name: "agree" },
     click() { this.checked = !this.checked; events.push("agree:click"); },
   });
-  const bio = makeEl({ id: "bio", tagName: "DIV", isContentEditable: true, textContent: "hi", attrs: { contenteditable: "true" } });
+  const appended = [];
+  const bio = makeEl({
+    id: "bio",
+    tagName: "DIV",
+    isContentEditable: true,
+    textContent: "hi",
+    attrs: { contenteditable: "true" },
+    appendChild(node) { appended.push(node); this.textContent += node.data; },
+  });
   const all = [email, role, agree, bio];
   const prevDoc = globalThis.document;
   globalThis.document = {
+    createTextNode: (data) => ({ nodeType: 3, data }),
     querySelector: (sel) => {
       if (sel === "#bio") return bio;
       if (sel === '[name="role"]') return role;
@@ -1392,6 +1401,8 @@ test("pageFillField locates and updates input, select, checkbox, and contentedit
     assert.equal(agree.checked, true);
     assert.equal(pageFillField({ selector: "#bio", value: " there", clear: false }).ok, true);
     assert.equal(bio.textContent, "hi there");
+    assert.equal(appended.length, 1);
+    assert.equal(appended[0].data, " there");
     assert.equal(pageFillField({ selector: "#missing", value: "x" }).error, "field_not_found");
     assert.ok(events.includes("email:input"));
     assert.ok(events.includes("role:change"));
