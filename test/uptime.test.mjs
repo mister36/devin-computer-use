@@ -1,17 +1,24 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   createHelperWatchdog,
   createProbePing,
   enforceNeverLock,
   ensureKeepAwakeAgent,
+  ensureMcpWatchdogAgent,
   KEEPAWAKE_LABEL,
   keepAwakePlist,
+  MCP_WATCHDOG_LABEL,
+  mcpWatchdogPlist,
 } from "../src/uptime.mjs";
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 const noop = () => {};
 
@@ -230,4 +237,177 @@ test("watchdog survives a failing restart", async () => {
     log: noop,
   });
   assert.equal(await watchdog.tick(), "restart-failed");
+});
+
+const watchdogPlistPath = (home) => path.join(home, "Library", "LaunchAgents", `${MCP_WATCHDOG_LABEL}.plist`);
+
+test("mcpWatchdogPlist runs scripts/mcp-watchdog.sh under KeepAlive", () => {
+  const xml = mcpWatchdogPlist({ home: "/Users/test", repoDir: "/Users/test/repos/devin-computer-use" });
+  assert.match(xml, new RegExp(`<string>${MCP_WATCHDOG_LABEL}</string>`));
+  assert.match(xml, /<string>\/bin\/bash<\/string>/);
+  assert.match(xml, /<string>\/Users\/test\/repos\/devin-computer-use\/scripts\/mcp-watchdog\.sh<\/string>/);
+  assert.match(xml, /<key>KeepAlive<\/key>\s*<true\/>/);
+  assert.match(xml, /<key>RunAtLoad<\/key>\s*<true\/>/);
+  assert.match(xml, /ai\.devin\.computer-use-watchdog\.out\.log/);
+});
+
+test("ensureMcpWatchdogAgent installs the plist, creates logs dir, and bootstraps when missing", async (t) => {
+  const home = tempHome(t);
+  const repoDir = path.join(home, "repos", "devin-computer-use");
+  const calls = [];
+  const status = await ensureMcpWatchdogAgent({
+    home,
+    repoDir,
+    uid: 501,
+    exec: async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      return { stdout: "" };
+    },
+    platform: "darwin",
+    log: noop,
+  });
+  assert.equal(status, "reinstalled");
+  assert.equal(fs.readFileSync(watchdogPlistPath(home), "utf8"), mcpWatchdogPlist({ home, repoDir }));
+  assert.equal(fs.existsSync(path.join(home, "Library", "Logs", "devin-computer-use")), true);
+  assert.deepEqual(calls.at(-1), ["launchctl", "bootstrap", "gui/501", watchdogPlistPath(home)]);
+});
+
+test("ensureMcpWatchdogAgent leaves an installed+loaded agent alone", async (t) => {
+  const home = tempHome(t);
+  const repoDir = path.join(home, "repos", "devin-computer-use");
+  fs.mkdirSync(path.dirname(watchdogPlistPath(home)), { recursive: true });
+  fs.writeFileSync(watchdogPlistPath(home), mcpWatchdogPlist({ home, repoDir }));
+  const calls = [];
+  const status = await ensureMcpWatchdogAgent({
+    home,
+    repoDir,
+    uid: 501,
+    exec: async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      return { stdout: "" };
+    },
+    platform: "darwin",
+    log: noop,
+  });
+  assert.equal(status, "loaded");
+  assert.deepEqual(calls, [["launchctl", "print", `gui/501/${MCP_WATCHDOG_LABEL}`]]);
+});
+
+test("ensureMcpWatchdogAgent reloads when not loaded and is a no-op off macOS", async (t) => {
+  const home = tempHome(t);
+  const repoDir = path.join(home, "repos", "devin-computer-use");
+  fs.mkdirSync(path.dirname(watchdogPlistPath(home)), { recursive: true });
+  fs.writeFileSync(watchdogPlistPath(home), mcpWatchdogPlist({ home, repoDir }));
+  const calls = [];
+  const status = await ensureMcpWatchdogAgent({
+    home,
+    repoDir,
+    uid: 501,
+    exec: async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      if (args[0] === "print") throw new Error("Could not find service");
+      return { stdout: "" };
+    },
+    platform: "darwin",
+    log: noop,
+  });
+  assert.equal(status, "reloaded");
+  assert.deepEqual(calls.at(-1), ["launchctl", "bootstrap", "gui/501", watchdogPlistPath(home)]);
+
+  const linuxStatus = await ensureMcpWatchdogAgent({
+    exec: async () => {
+      throw new Error("must not run");
+    },
+    platform: "linux",
+    log: noop,
+  });
+  assert.equal(linuxStatus, "skipped");
+});
+
+function setupFakeWatchdogBins(t, { curlScript, launchctlScript }) {
+  const dir = tempHome(t);
+  const curlBin = path.join(dir, "fake-curl");
+  const launchctlBin = path.join(dir, "fake-launchctl");
+  const logFile = path.join(dir, "launchctl.log");
+  fs.writeFileSync(curlBin, `#!/bin/bash\n${curlScript}\n`, { mode: 0o755 });
+  fs.writeFileSync(launchctlBin, `#!/bin/bash\necho "$*" >> "${logFile}"\n${launchctlScript}\n`, { mode: 0o755 });
+  return { dir, curlBin, launchctlBin, logFile };
+}
+
+test("mcp-watchdog.sh kickstarts after threshold consecutive failures and honors cooldown", (t) => {
+  const { dir, curlBin, launchctlBin, logFile } = setupFakeWatchdogBins(t, {
+    curlScript: "exit 7",
+    launchctlScript: "exit 0",
+  });
+  const out = execFileSync("/bin/bash", [path.join(repoRoot, "scripts", "mcp-watchdog.sh")], {
+    env: {
+      ...process.env,
+      HOME: dir,
+      WATCHDOG_CURL_BIN: curlBin,
+      WATCHDOG_LAUNCHCTL_BIN: launchctlBin,
+      WATCHDOG_UID: "501",
+      WATCHDOG_INTERVAL_SECS: "0",
+      WATCHDOG_FAILURE_THRESHOLD: "4",
+      WATCHDOG_COOLDOWN_SECS: "120",
+      WATCHDOG_MAX_TICKS: "8",
+    },
+    encoding: "utf8",
+  });
+  const calls = fs.readFileSync(logFile, "utf8").trim().split("\n");
+  assert.deepEqual(calls, ["kickstart -k gui/501/ai.devin.computer-use-mcp"]);
+  assert.match(out, /kickstarted gui\/501\/ai\.devin\.computer-use-mcp/);
+  assert.match(out, /skipping kickstart \(in 120s cooldown\)/);
+});
+
+test("mcp-watchdog.sh resets failure count on recovery without kickstarting", (t) => {
+  const dir = tempHome(t);
+  const counterFile = path.join(dir, "count");
+  const { curlBin, launchctlBin, logFile } = setupFakeWatchdogBins(t, {
+    curlScript: `n=$(cat "${counterFile}" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "${counterFile}"; [ "$n" -eq 3 ] && exit 0 || exit 7`,
+    launchctlScript: "exit 0",
+  });
+  const out = execFileSync("/bin/bash", [path.join(repoRoot, "scripts", "mcp-watchdog.sh")], {
+    env: {
+      ...process.env,
+      HOME: dir,
+      WATCHDOG_CURL_BIN: curlBin,
+      WATCHDOG_LAUNCHCTL_BIN: launchctlBin,
+      WATCHDOG_UID: "501",
+      WATCHDOG_INTERVAL_SECS: "0",
+      WATCHDOG_FAILURE_THRESHOLD: "4",
+      WATCHDOG_MAX_TICKS: "5",
+    },
+    encoding: "utf8",
+  });
+  assert.equal(fs.existsSync(logFile), false);
+  assert.match(out, /healthz recovered after 2 failure\(s\)/);
+});
+
+test("mcp-watchdog.sh falls back to bootstrap when kickstart fails and plist exists", (t) => {
+  const { dir, curlBin, launchctlBin, logFile } = setupFakeWatchdogBins(t, {
+    curlScript: "exit 7",
+    launchctlScript: '[ "$1" = "kickstart" ] && exit 113 || exit 0',
+  });
+  const plist = path.join(dir, "Library", "LaunchAgents", "ai.devin.computer-use-mcp.plist");
+  fs.mkdirSync(path.dirname(plist), { recursive: true });
+  fs.writeFileSync(plist, "<plist/>");
+  const out = execFileSync("/bin/bash", [path.join(repoRoot, "scripts", "mcp-watchdog.sh")], {
+    env: {
+      ...process.env,
+      HOME: dir,
+      WATCHDOG_CURL_BIN: curlBin,
+      WATCHDOG_LAUNCHCTL_BIN: launchctlBin,
+      WATCHDOG_UID: "501",
+      WATCHDOG_INTERVAL_SECS: "0",
+      WATCHDOG_FAILURE_THRESHOLD: "2",
+      WATCHDOG_MAX_TICKS: "2",
+    },
+    encoding: "utf8",
+  });
+  const calls = fs.readFileSync(logFile, "utf8").trim().split("\n");
+  assert.deepEqual(calls, [
+    "kickstart -k gui/501/ai.devin.computer-use-mcp",
+    `bootstrap gui/501 ${plist}`,
+  ]);
+  assert.match(out, /bootstrapped gui\/501\/ai\.devin\.computer-use-mcp/);
 });
