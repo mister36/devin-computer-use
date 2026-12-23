@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 
-import { BrowserController, BrowserTaskError } from "../extension/controller.mjs";
+import { BrowserController, BrowserTaskError, pageFillField } from "../extension/controller.mjs";
 
 const SESSION_A = randomUUID();
 const SESSION_B = randomUUID();
@@ -19,6 +19,27 @@ function pngBase64(width, height) {
   bytes.writeUInt32BE(Math.max(1, Math.round(width)), 16);
   bytes.writeUInt32BE(Math.max(1, Math.round(height)), 20);
   return bytes.toString("base64");
+}
+
+function jpegBase64(width, height) {
+  const app0 = Buffer.from([0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00]);
+  const sof0 = Buffer.alloc(13);
+  sof0[0] = 0xff;
+  sof0[1] = 0xc0;
+  sof0.writeUInt16BE(11, 2);
+  sof0[4] = 8;
+  sof0.writeUInt16BE(Math.max(1, Math.round(height)), 5);
+  sof0.writeUInt16BE(Math.max(1, Math.round(width)), 7);
+  sof0[9] = 1;
+  sof0[10] = 1;
+  sof0[11] = 0x11;
+  sof0[12] = 0;
+  return Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    app0,
+    sof0,
+    Buffer.from([0xff, 0xd9]),
+  ]).toString("base64");
 }
 
 function fakeChrome({
@@ -73,6 +94,21 @@ function fakeChrome({
         }
         return gid;
       },
+      remove: async (ids) => {
+        const list = Array.isArray(ids) ? ids : [ids];
+        for (const id of list) {
+          const tab = tabs.get(id);
+          if (!tab) {
+            throw new Error(`No tab with id: ${id}.`);
+          }
+          tabs.delete(id);
+          const gid = tab.groupId;
+          if (gid >= 0 && ![...tabs.values()].some((candidate) => candidate.groupId === gid)) {
+            groups.delete(gid);
+          }
+          listeners.tabsRemoved.forEach((fn) => fn(id));
+        }
+      },
       onRemoved: { addListener: (fn) => listeners.tabsRemoved.push(fn) },
       onUpdated: { addListener: (fn) => listeners.tabsUpdated.push(fn) },
     },
@@ -99,11 +135,10 @@ function fakeChrome({
           return { cssVisualViewport: viewport };
         }
         if (method === "Page.captureScreenshot") {
+          const w = params.clip.width * params.clip.scale * deviceFactor;
+          const h = params.clip.height * params.clip.scale * deviceFactor;
           return {
-            data: pngBase64(
-              params.clip.width * params.clip.scale * deviceFactor,
-              params.clip.height * params.clip.scale * deviceFactor,
-            ),
+            data: params.format === "jpeg" ? jpegBase64(w, h) : pngBase64(w, h),
           };
         }
         if (method === "Accessibility.getFullAXTree") {
@@ -1003,4 +1038,394 @@ test("a call that waited too long in its tab queue fails with busy and never run
   await late;
   const after = await controller.request(SESSION_A, "browser_state", { taskId, tabId });
   assert.equal(after.tabId, tabId);
+});
+
+test("900p JPEG screenshot option caps at 900px, handles retina recapture, and maps click coordinates", async () => {
+  const { controller, fx } = setup({
+    viewport: { pageX: 0, pageY: 0, clientWidth: 1600, clientHeight: 1000 },
+    deviceFactor: 2,
+  });
+  const { taskId, tabId } = await activeTask(controller);
+  const state = await controller.request(SESSION_A, "browser_state", {
+    taskId, tabId, format: "jpeg",
+  });
+  assert.equal(state.screenshot.format, "jpeg");
+  assert.equal(state.screenshot.mimeType, "image/jpeg");
+  assert.ok(state.screenshot.data);
+  assert.equal(state.screenshot.png, undefined);
+  assert.ok(Math.max(state.screenshot.width, state.screenshot.height) <= 901);
+  assert.equal(state.screenshot.width, 900);
+  const shots = fx.sent.filter((c) => c.method === "Page.captureScreenshot");
+  assert.equal(shots.length, 2);
+  assert.equal(shots[0].params.format, "jpeg");
+  assert.equal(shots[0].params.quality, 80);
+
+  fx.sent.length = 0;
+  const afterClick = await controller.request(SESSION_A, "browser_click", {
+    taskId, tabId, observationId: state.observationId, x: 450, y: 200, format: "jpeg", quality: 65, maxEdge: 640,
+  });
+  const press = fx.sent.find((c) => c.method === "Input.dispatchMouseEvent" && c.params.type === "mousePressed");
+  assert.ok(Math.abs(press.params.x - 450 / state.screenshot.scale) < 1e-6);
+  assert.ok(Math.abs(press.params.y - 200 / state.screenshot.scaleY) < 1e-6);
+  assert.equal(afterClick.screenshot.format, "jpeg");
+  assert.ok(Math.max(afterClick.screenshot.width, afterClick.screenshot.height) <= 641);
+  const nextShot = fx.sent.find((c) => c.method === "Page.captureScreenshot");
+  assert.equal(nextShot.params.quality, 65);
+
+  await rejects(controller.request(SESSION_A, "browser_state", { taskId, tabId, format: "webp" }), "invalid_params");
+  await rejects(controller.request(SESSION_A, "browser_state", { taskId, tabId, format: "jpeg", quality: 101 }), "invalid_params");
+  await rejects(controller.request(SESSION_A, "browser_state", { taskId, tabId, maxEdge: 100 }), "invalid_params");
+});
+
+test("invalid JPEG screenshot payload fails with screenshot_invalid", async () => {
+  const fx = fakeChrome();
+  const originalSend = fx.chrome.debugger.sendCommand;
+  fx.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Page.captureScreenshot") {
+      return { data: Buffer.from("not-a-jpeg").toString("base64") };
+    }
+    return originalSend(target, method, params);
+  };
+  const controller = new BrowserController(fx.chrome, { sleep: async () => {} });
+  const { taskId, tabId } = await activeTask(controller);
+  await rejects(controller.request(SESSION_A, "browser_state", { taskId, tabId, format: "jpeg" }), "screenshot_invalid");
+});
+
+test("browser_close_tab closes a task tab headlessly and refuses tabs moved out of the group", async () => {
+  const { controller, fx } = setup();
+  const { taskId, tabId } = await activeTask(controller);
+  const opened = await controller.request(SESSION_A, "browser_open_tab", { taskId, url: "https://example.com/2" });
+  const secondTabId = opened.tabId;
+  assert.equal(fx.tabs.size, 2);
+
+  const closed = await controller.request(SESSION_A, "browser_close_tab", { taskId, tabId: secondTabId });
+  assert.equal(closed.closedTabId, secondTabId);
+  assert.equal(fx.tabs.has(secondTabId), false);
+  assert.equal(fx.attached.has(secondTabId), false);
+  assert.deepEqual(closed.tabs.map((t) => t.tabId), [tabId]);
+
+  // Refuses to close a tab dragged out of the Devin task group.
+  const third = await controller.request(SESSION_A, "browser_open_tab", { taskId, url: "https://example.com/3" });
+  fx.tabs.get(third.tabId).groupId = -1;
+  await rejects(controller.request(SESSION_A, "browser_close_tab", { taskId, tabId: third.tabId }), "tab_revoked");
+  assert.equal(fx.tabs.has(third.tabId), true);
+
+  // Closing the last tab in the group removes the empty group too.
+  const last = await controller.request(SESSION_A, "browser_close_tab", { taskId, tabId });
+  assert.equal(last.closedTabId, tabId);
+  assert.equal(fx.tabs.has(tabId), false);
+  assert.equal(fx.groups.size, 0);
+});
+
+test("browser_end_task with closeTabs:true closes grouped task tabs and skips moved tabs", async () => {
+  const { controller, fx } = setup();
+  const { taskId, tabId } = await activeTask(controller);
+  const second = await controller.request(SESSION_A, "browser_open_tab", { taskId, url: "https://example.com/2" });
+  const moved = await controller.request(SESSION_A, "browser_open_tab", { taskId, url: "https://example.com/moved" });
+  fx.tabs.get(moved.tabId).groupId = -1;
+
+  const result = await controller.request(SESSION_A, "browser_end_task", { taskId, closeTabs: true });
+  assert.equal(result.status, "stopped");
+  assert.deepEqual(result.closedTabs.sort((a, b) => a - b), [tabId, second.tabId].sort((a, b) => a - b));
+  assert.equal(fx.tabs.has(tabId), false);
+  assert.equal(fx.tabs.has(second.tabId), false);
+  assert.equal(fx.tabs.has(moved.tabId), true);
+  assert.equal(fx.attached.size, 0);
+  assert.equal(fx.groups.size, 0);
+});
+
+test("browser_batch executes actions in order with configurable human-like jitter", async () => {
+  const fx = fakeChrome();
+  const sleeps = [];
+  const controller = new BrowserController(fx.chrome, {
+    sleep: async (ms) => { sleeps.push(ms); },
+    random: () => 0.5,
+  });
+  const { taskId, tabId } = await activeTask(controller);
+  const initial = await controller.request(SESSION_A, "browser_state", { taskId, tabId });
+  sleeps.length = 0;
+  fx.sent.length = 0;
+
+  const result = await controller.request(SESSION_A, "browser_batch", {
+    taskId,
+    tabId,
+    observationId: initial.observationId,
+    minDelayMs: 100,
+    maxDelayMs: 200,
+    format: "jpeg",
+    actions: [
+      { type: "click", x: 100, y: 120 },
+      { type: "type_text", text: "hello" },
+      { type: "wait", ms: 250 },
+      { type: "press_key", key: "Enter" },
+      { type: "scroll", x: 200, y: 200, deltaX: 0, deltaY: 300 },
+    ],
+  });
+
+  assert.equal(result.completedSteps, 5);
+  assert.equal(result.screenshot.format, "jpeg");
+  assert.ok(result.observationId);
+  // Jitter between click->type_text (150ms), explicit wait (250ms, no extra jitter around wait),
+  // jitter between press_key->scroll (150ms), then settle (100ms).
+  assert.deepEqual(sleeps, [150, 250, 150, 100]);
+
+  const inputMethods = fx.sent
+    .filter((c) => c.method.startsWith("Input."))
+    .map((c) => `${c.method}:${c.params.type ?? c.params.text}`);
+  assert.deepEqual(inputMethods, [
+    "Input.dispatchMouseEvent:mousePressed",
+    "Input.dispatchMouseEvent:mouseReleased",
+    "Input.insertText:hello",
+    "Input.dispatchKeyEvent:keyDown",
+    "Input.dispatchKeyEvent:keyUp",
+    "Input.dispatchMouseEvent:mouseWheel",
+  ]);
+  // Only one screenshot + AX tree capture at the end of the whole batch.
+  assert.equal(fx.sent.filter((c) => c.method === "Page.captureScreenshot").length, 1);
+  assert.equal(fx.sent.filter((c) => c.method === "Accessibility.getFullAXTree").length, 1);
+});
+
+test("browser_batch supports observe:false, zero jitter, validation, and stops on mid-batch navigation", async () => {
+  const fx = fakeChrome();
+  const sleeps = [];
+  const controller = new BrowserController(fx.chrome, {
+    sleep: async (ms) => { sleeps.push(ms); },
+  });
+  const { taskId, tabId } = await activeTask(controller);
+  const s1 = await controller.request(SESSION_A, "browser_state", { taskId, tabId });
+  sleeps.length = 0;
+  fx.sent.length = 0;
+
+  const noObs = await controller.request(SESSION_A, "browser_batch", {
+    taskId,
+    tabId,
+    observationId: s1.observationId,
+    minDelayMs: 0,
+    maxDelayMs: 0,
+    observe: false,
+    actions: [
+      { type: "click", x: 10, y: 10 },
+      { type: "type_text", text: "fast" },
+    ],
+  });
+  assert.equal(noObs.completedSteps, 2);
+  assert.equal(noObs.screenshot, undefined);
+  assert.deepEqual(sleeps, []);
+  assert.equal(fx.sent.filter((c) => c.method === "Page.captureScreenshot").length, 0);
+
+  // Mid-batch navigation fails closed before running subsequent steps.
+  const s2 = await controller.request(SESSION_A, "browser_state", { taskId, tabId });
+  const originalSend = fx.chrome.debugger.sendCommand;
+  fx.chrome.debugger.sendCommand = async (target, method, params) => {
+    const out = await originalSend(target, method, params);
+    if (method === "Input.dispatchMouseEvent" && params.type === "mouseReleased") {
+      fx.emit.frameNavigated(tabId, "https://example.com/next");
+    }
+    return out;
+  };
+  await rejects(controller.request(SESSION_A, "browser_batch", {
+    taskId,
+    tabId,
+    observationId: s2.observationId,
+    actions: [
+      { type: "click", x: 10, y: 10 },
+      { type: "type_text", text: "should-not-run" },
+    ],
+  }), "stale_observation");
+  assert.ok(!fx.sent.some((c) => c.method === "Input.insertText" && c.params.text === "should-not-run"));
+
+  // Validation errors reject up front.
+  const s3 = await controller.request(SESSION_A, "browser_state", { taskId, tabId });
+  await rejects(controller.request(SESSION_A, "browser_batch", {
+    taskId, tabId, observationId: s3.observationId, actions: [],
+  }), "invalid_params");
+  await rejects(controller.request(SESSION_A, "browser_batch", {
+    taskId, tabId, observationId: s3.observationId, minDelayMs: 300, maxDelayMs: 100,
+    actions: [{ type: "type_text", text: "x" }],
+  }), "invalid_params");
+  await rejects(controller.request(SESSION_A, "browser_batch", {
+    taskId, tabId, observationId: s3.observationId,
+    actions: [{ type: "wait", ms: 4000 }, { type: "wait", ms: 4000 }, { type: "wait", ms: 4000 }],
+  }), "invalid_params");
+});
+
+test("browser_form_fill fills fields with jitter, supports submit and observe:false, and surfaces field_not_found", async () => {
+  const fx = fakeChrome();
+  const sleeps = [];
+  const originalSend = fx.chrome.debugger.sendCommand;
+  const fillSpecs = [];
+  let failMissing = false;
+  fx.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Runtime.evaluate" && params.expression.includes("pageFillField")) {
+      fx.sent.push({ tabId: target.tabId, method, params });
+      if (failMissing) {
+        return { result: { value: { ok: false, error: "field_not_found", target: "#nope" } } };
+      }
+      fillSpecs.push(params.expression);
+      return { result: { value: { ok: true, tag: "INPUT", type: "text", name: "email" } } };
+    }
+    if (method === "Runtime.evaluate" && params.expression.includes("pageClickSelector")) {
+      fx.sent.push({ tabId: target.tabId, method, params });
+      return { result: { value: { ok: true, tag: "BUTTON" } } };
+    }
+    return originalSend(target, method, params);
+  };
+  const controller = new BrowserController(fx.chrome, {
+    sleep: async (ms) => { sleeps.push(ms); },
+    random: () => 0.25,
+  });
+  const { taskId, tabId } = await activeTask(controller);
+  sleeps.length = 0;
+  fx.sent.length = 0;
+
+  const filled = await controller.request(SESSION_A, "browser_form_fill", {
+    taskId,
+    tabId,
+    minDelayMs: 80,
+    maxDelayMs: 120,
+    submitSelector: "button[type=submit]",
+    format: "jpeg",
+    fields: [
+      { label: "Email", value: "adam@example.com" },
+      { name: "agree", value: true },
+    ],
+  });
+  assert.equal(filled.filled.length, 2);
+  assert.equal(filled.submitted, true);
+  assert.equal(filled.screenshot.format, "jpeg");
+  assert.equal(fillSpecs.length, 2);
+  // Jitter between field 0->1 (90ms), jitter before submitSelector click (90ms), then settle (100ms).
+  assert.deepEqual(sleeps, [90, 90, 100]);
+  assert.ok(fx.sent.some((c) => c.method === "Runtime.evaluate" && c.params.expression.includes("pageClickSelector")));
+
+  // submit: true dispatches Enter key when observe: false skips screenshot.
+  fx.sent.length = 0;
+  const submitted = await controller.request(SESSION_A, "browser_form_fill", {
+    taskId,
+    tabId,
+    submit: true,
+    observe: false,
+    minDelayMs: 0,
+    maxDelayMs: 0,
+    fields: [{ selector: "#q", value: "devin" }],
+  });
+  assert.equal(submitted.submitted, true);
+  assert.equal(submitted.screenshot, undefined);
+  assert.ok(fx.sent.some((c) => c.method === "Input.dispatchKeyEvent" && c.params.key === "Enter"));
+
+  failMissing = true;
+  await rejects(controller.request(SESSION_A, "browser_form_fill", {
+    taskId, tabId, fields: [{ selector: "#nope", value: "x" }],
+  }), "field_not_found");
+  await rejects(controller.request(SESSION_A, "browser_form_fill", {
+    taskId, tabId, fields: [{ value: "no-target" }],
+  }), "invalid_params");
+});
+
+test("pageFillField locates and updates input, select, checkbox, and contenteditable controls", () => {
+  const events = [];
+  const makeEl = (props) => ({
+    events: [],
+    focus() { this.focused = true; },
+    scrollIntoView() {},
+    getAttribute(attr) { return this.attrs?.[attr] ?? null; },
+    dispatchEvent(evt) { events.push(`${this.id}:${evt.type}`); },
+    ...props,
+  });
+  const email = makeEl({ id: "email", tagName: "INPUT", type: "email", value: "old", attrs: { "aria-label": "Email Address", name: "email" } });
+  const role = makeEl({
+    id: "role",
+    tagName: "SELECT",
+    value: "user",
+    options: [{ value: "user", textContent: "User" }, { value: "admin", textContent: "Administrator" }],
+    attrs: { name: "role" },
+  });
+  const agree = makeEl({
+    id: "agree",
+    tagName: "INPUT",
+    type: "checkbox",
+    checked: false,
+    attrs: { name: "agree" },
+    click() { this.checked = !this.checked; events.push("agree:click"); },
+  });
+  const bio = makeEl({ id: "bio", tagName: "DIV", isContentEditable: true, textContent: "hi", attrs: { contenteditable: "true" } });
+  const all = [email, role, agree, bio];
+  const prevDoc = globalThis.document;
+  globalThis.document = {
+    querySelector: (sel) => {
+      if (sel === "#bio") return bio;
+      if (sel === '[name="role"]') return role;
+      if (sel === '[name="agree"]') return agree;
+      return null;
+    },
+    querySelectorAll: () => all,
+  };
+  try {
+    assert.equal(pageFillField({ label: "email address", value: "new@example.com" }).ok, true);
+    assert.equal(email.value, "new@example.com");
+    assert.equal(pageFillField({ name: "role", value: "administrator" }).ok, true);
+    assert.equal(role.value, "admin");
+    assert.equal(pageFillField({ name: "agree", value: true }).ok, true);
+    assert.equal(agree.checked, true);
+    assert.equal(pageFillField({ selector: "#bio", value: " there", clear: false }).ok, true);
+    assert.equal(bio.textContent, "hi there");
+    assert.equal(pageFillField({ selector: "#missing", value: "x" }).error, "field_not_found");
+    assert.ok(events.includes("email:input"));
+    assert.ok(events.includes("role:change"));
+    assert.ok(events.includes("agree:click"));
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test("browser_navigate_and_extract navigates and extracts in one call without screenshot or AX tree", async () => {
+  const fx = fakeChrome();
+  const sleeps = [];
+  const originalSend = fx.chrome.debugger.sendCommand;
+  fx.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Runtime.evaluate" && params.expression.includes("pageExtractor")) {
+      fx.sent.push({ tabId: target.tabId, method, params });
+      return {
+        result: {
+          value: {
+            title: "News",
+            items: [{ text: "headline one", links: [{ href: "https://news.example/1" }] }],
+            text: "",
+            scrollY: 0,
+            atEnd: true,
+            viewportHeight: 700,
+          },
+        },
+      };
+    }
+    return originalSend(target, method, params);
+  };
+  const controller = new BrowserController(fx.chrome, {
+    sleep: async (ms) => { sleeps.push(ms); },
+  });
+  const { taskId, tabId } = await activeTask(controller);
+  fx.sent.length = 0;
+  sleeps.length = 0;
+
+  const result = await controller.request(SESSION_A, "browser_navigate_and_extract", {
+    taskId,
+    tabId,
+    url: "https://news.example/feed",
+    settleMs: 250,
+  });
+  assert.equal(result.url, "https://news.example/feed");
+  assert.equal(result.title, "News");
+  assert.deepEqual(result.items.map((i) => i.text), ["headline one"]);
+  assert.deepEqual(sleeps, [250]);
+  const methods = fx.sent.map((c) => c.method);
+  assert.ok(methods.includes("Page.navigate"));
+  assert.ok(!methods.includes("Page.captureScreenshot"));
+  assert.ok(!methods.includes("Accessibility.getFullAXTree"));
+
+  await rejects(controller.request(SESSION_A, "browser_navigate_and_extract", {
+    taskId, tabId, url: "file:///etc/passwd",
+  }), "invalid_url");
+  await rejects(controller.request(SESSION_A, "browser_navigate_and_extract", {
+    taskId, tabId, url: "https://news.example/feed", settleMs: 99_999,
+  }), "invalid_params");
 });
