@@ -1363,6 +1363,7 @@ test("pageFillField locates and updates input, select, checkbox, and contentedit
     options: [{ value: "user", textContent: "User" }, { value: "admin", textContent: "Administrator" }],
     attrs: { name: "role" },
   });
+  const hiddenAgree = makeEl({ id: "agree-hidden", tagName: "INPUT", type: "hidden", value: "0", attrs: { name: "agree" } });
   const agree = makeEl({
     id: "agree",
     tagName: "INPUT",
@@ -1380,17 +1381,21 @@ test("pageFillField locates and updates input, select, checkbox, and contentedit
     attrs: { contenteditable: "true" },
     appendChild(node) { appended.push(node); this.textContent += node.data; },
   });
-  const all = [email, role, agree, bio];
+  const all = [email, role, hiddenAgree, agree, bio];
   const prevDoc = globalThis.document;
   globalThis.document = {
     createTextNode: (data) => ({ nodeType: 3, data }),
     querySelector: (sel) => {
       if (sel === "#bio") return bio;
       if (sel === '[name="role"]') return role;
-      if (sel === '[name="agree"]') return agree;
+      if (sel === '[name="agree"]') return hiddenAgree;
       return null;
     },
-    querySelectorAll: () => all,
+    querySelectorAll: (sel) => {
+      if (sel === '[name="role"]') return [role];
+      if (sel === '[name="agree"]') return [hiddenAgree, agree];
+      return all.filter((c) => c.type !== "hidden");
+    },
   };
   try {
     assert.equal(pageFillField({ label: "email address", value: "new@example.com" }).ok, true);
@@ -1399,6 +1404,7 @@ test("pageFillField locates and updates input, select, checkbox, and contentedit
     assert.equal(role.value, "admin");
     assert.equal(pageFillField({ name: "agree", value: true }).ok, true);
     assert.equal(agree.checked, true);
+    assert.equal(hiddenAgree.value, "0");
     assert.equal(pageFillField({ selector: "#bio", value: " there", clear: false }).ok, true);
     assert.equal(bio.textContent, "hi there");
     assert.equal(appended.length, 1);

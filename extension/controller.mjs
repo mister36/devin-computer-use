@@ -413,11 +413,14 @@ export function pageFillField(spec) {
   if (spec.selector) {
     el = document.querySelector(spec.selector);
   } else if (spec.name) {
-    el = document.querySelector(`[name="${escapeAttr(spec.name)}"]`);
+    const matches = [...document.querySelectorAll(`[name="${escapeAttr(spec.name)}"]`)];
+    el = matches.find((candidate) => (candidate.type || "").toLowerCase() !== "hidden")
+      || matches[0]
+      || null;
   } else if (spec.label) {
     const target = norm(spec.label);
     const candidates = [...document.querySelectorAll(
-      'input, textarea, select, [contenteditable="true"], [role="textbox"], [role="combobox"]',
+      'input:not([type="hidden"]), textarea, select, [contenteditable="true"], [role="textbox"], [role="combobox"]',
     )];
     el = candidates.find((candidate) => labelTextFor(candidate).some((text) => text === target))
       || candidates.find((candidate) => labelTextFor(candidate).some((text) => text.includes(target)))
