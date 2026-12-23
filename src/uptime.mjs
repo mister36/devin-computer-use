@@ -8,13 +8,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { HelperClient } from "./helper-client.mjs";
 
 const execFileAsync = promisify(execFile);
+const defaultRepoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 export const KEEPAWAKE_LABEL = "ai.devin.computer-use-keepawake";
+export const MCP_WATCHDOG_LABEL = "ai.devin.computer-use-watchdog";
 export const REENFORCE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 export const WATCHDOG_INTERVAL_MS = 60 * 1000;
 export const WATCHDOG_FAILURES_BEFORE_RESTART = 3;
@@ -125,6 +128,91 @@ export async function ensureKeepAwakeAgent({
   }
 }
 
+// External launchd watchdog that polls http://127.0.0.1:18801/healthz and
+// kickstarts ai.devin.computer-use-mcp if it stops responding for ~60s.
+export function mcpWatchdogPlist({
+  home = os.homedir(),
+  repoDir = defaultRepoDir,
+  label = MCP_WATCHDOG_LABEL,
+} = {}) {
+  const scriptPath = path.join(repoDir, "scripts", "mcp-watchdog.sh");
+  const logsDir = path.join(home, "Library", "Logs", "devin-computer-use");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${label}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>${scriptPath}</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>${path.join(logsDir, `${label}.out.log`)}</string>
+  <key>StandardErrorPath</key>
+  <string>${path.join(logsDir, `${label}.err.log`)}</string>
+</dict>
+</plist>
+`;
+}
+
+// Install and load the MCP HTTP server watchdog LaunchAgent, rewriting and
+// reloading it whenever the on-disk plist drifts.
+export async function ensureMcpWatchdogAgent({
+  home = os.homedir(),
+  repoDir = defaultRepoDir,
+  uid = typeof process.getuid === "function" ? process.getuid() : 0,
+  exec = execFileAsync,
+  fsImpl = fs,
+  platform = os.platform(),
+  log = () => {},
+} = {}) {
+  if (platform !== "darwin") {
+    return "skipped";
+  }
+  const plistPath = path.join(home, "Library", "LaunchAgents", `${MCP_WATCHDOG_LABEL}.plist`);
+  const logsDir = path.join(home, "Library", "Logs", "devin-computer-use");
+  const desired = mcpWatchdogPlist({ home, repoDir });
+  const domain = `gui/${uid}`;
+  const service = `${domain}/${MCP_WATCHDOG_LABEL}`;
+
+  let existing = null;
+  try {
+    existing = fsImpl.readFileSync(plistPath, "utf8");
+  } catch {
+    // not installed yet
+  }
+
+  if (existing !== desired) {
+    fsImpl.mkdirSync(path.dirname(plistPath), { recursive: true });
+    fsImpl.mkdirSync(logsDir, { recursive: true });
+    fsImpl.writeFileSync(plistPath, desired);
+    try {
+      await exec("launchctl", ["bootout", service], { timeout: 15_000 });
+    } catch {
+      // not loaded yet
+    }
+    await exec("launchctl", ["bootstrap", domain, plistPath], { timeout: 15_000 });
+    log(`uptime: installed and loaded ${MCP_WATCHDOG_LABEL}`);
+    return "reinstalled";
+  }
+
+  try {
+    await exec("launchctl", ["print", service], { timeout: 15_000 });
+    return "loaded";
+  } catch {
+    fsImpl.mkdirSync(logsDir, { recursive: true });
+    await exec("launchctl", ["bootstrap", domain, plistPath], { timeout: 15_000 });
+    log(`uptime: reloaded ${MCP_WATCHDOG_LABEL}`);
+    return "reloaded";
+  }
+}
+
 // The helper serves each socket connection on its own thread but handles
 // requests serially per connection, and an app-approval prompt blocks that
 // connection until a human answers. Probing on the MCP server's shared
@@ -214,6 +302,8 @@ export async function startUptimeHardening({
       await enforceNeverLock({ exec, platform, log });
       log("uptime: ensuring keep-awake agent");
       await ensureKeepAwakeAgent({ exec, home, platform, log });
+      log("uptime: ensuring MCP watchdog agent");
+      await ensureMcpWatchdogAgent({ exec, home, platform, log });
       log("uptime: enforcement pass complete");
     } catch (error) {
       log(`uptime: enforcement error: ${error.message}`);
