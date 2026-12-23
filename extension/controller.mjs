@@ -494,14 +494,34 @@ export function pageFillField(spec) {
     el.dispatchEvent?.(new Event("change", { bubbles: true }));
   } else if (el.isContentEditable || el.getAttribute?.("contenteditable") === "true" || el.getAttribute?.("role") === "textbox") {
     const str = String(spec.value ?? "");
-    if (spec.clear === false && typeof el.appendChild === "function" && typeof document.createTextNode === "function") {
-      el.appendChild(document.createTextNode(str));
-    } else if (spec.clear === false) {
-      el.textContent = `${el.textContent ?? ""}${str}`;
+    if (spec.clear === false) {
+      let inserted = false;
+      if (typeof document.createRange === "function" && typeof window !== "undefined" && typeof window.getSelection === "function" && typeof document.execCommand === "function") {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        range.collapse(false);
+        const sel = window.getSelection();
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(range);
+          inserted = Boolean(document.execCommand("insertText", false, str));
+        }
+      }
+      if (!inserted) {
+        const target = el.lastElementChild && /^(P|DIV|SPAN|LI)$/.test(el.lastElementChild.tagName || "")
+          ? el.lastElementChild
+          : el;
+        if (typeof target.appendChild === "function" && typeof document.createTextNode === "function") {
+          target.appendChild(document.createTextNode(str));
+        } else {
+          el.textContent = `${el.textContent ?? ""}${str}`;
+        }
+        el.dispatchEvent?.(new Event("input", { bubbles: true }));
+      }
     } else {
       el.textContent = str;
+      el.dispatchEvent?.(new Event("input", { bubbles: true }));
     }
-    el.dispatchEvent?.(new Event("input", { bubbles: true }));
   } else {
     return { ok: false, error: "unsupported_field", target: tag };
   }
