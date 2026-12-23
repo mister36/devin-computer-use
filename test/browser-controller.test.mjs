@@ -1110,6 +1110,20 @@ test("browser_close_tab closes a task tab headlessly and refuses tabs moved out 
   await rejects(controller.request(SESSION_A, "browser_close_tab", { taskId, tabId: third.tabId }), "tab_revoked");
   assert.equal(fx.tabs.has(third.tabId), true);
 
+  // Refuses to close a tab dragged out of the Devin task group during debugger.detach.
+  const fourth = await controller.request(SESSION_A, "browser_open_tab", { taskId, url: "https://example.com/4" });
+  await controller.request(SESSION_A, "browser_state", { taskId, tabId: fourth.tabId });
+  const origDetach = fx.chrome.debugger.detach;
+  fx.chrome.debugger.detach = async (target) => {
+    if (target.tabId === fourth.tabId) {
+      fx.tabs.get(fourth.tabId).groupId = -1;
+    }
+    return origDetach(target);
+  };
+  await rejects(controller.request(SESSION_A, "browser_close_tab", { taskId, tabId: fourth.tabId }), "tab_revoked");
+  fx.chrome.debugger.detach = origDetach;
+  assert.equal(fx.tabs.has(fourth.tabId), true);
+
   // Closing the last tab in the group removes the empty group too.
   const last = await controller.request(SESSION_A, "browser_close_tab", { taskId, tabId });
   assert.equal(last.closedTabId, tabId);

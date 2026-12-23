@@ -1239,13 +1239,22 @@ export class BrowserController {
       this.#revokeTab(record);
       throw new BrowserTaskError("tab_revoked", "The tab left the Devin task group; control was released.");
     }
-    record.revoked = true;
     record.observation = null;
-    this.#tabOwners.delete(tabId);
     if (record.attached) {
       record.attached = false;
       await this.#chrome.debugger.detach({ tabId }).catch(() => {});
+      try {
+        info = await this.#chrome.tabs.get(tabId);
+      } catch {
+        this.#revokeTab(record);
+        return { closedTabId: tabId, alreadyClosed: true, ...this.#summary(task) };
+      }
+      if (info.groupId !== task.groupId) {
+        this.#revokeTab(record);
+        throw new BrowserTaskError("tab_revoked", "The tab left the Devin task group; control was released.");
+      }
     }
+    this.#revokeTab(record);
     await this.#chrome.tabs.remove(tabId).catch(() => {});
     return { closedTabId: tabId, ...this.#summary(task) };
   }
@@ -1768,25 +1777,21 @@ export class BrowserController {
     if (!closeTabs) {
       return { ...this.#summary(task), message: "Task ended; its tabs and tab group were left open." };
     }
-    const toClose = [];
+    const closedTabs = [];
     for (const record of candidates) {
       const info = await this.#chrome.tabs.get(record.tabId).catch(() => null);
       if (info && info.groupId === task.groupId) {
-        toClose.push(record.tabId);
-      }
-    }
-    if (toClose.length) {
-      try {
-        await this.#chrome.tabs.remove(toClose);
-      } catch {
-        await Promise.all(toClose.map((id) => this.#chrome.tabs.remove(id).catch(() => {})));
+        const removed = await this.#chrome.tabs.remove(record.tabId).then(() => true, () => false);
+        if (removed) {
+          closedTabs.push(record.tabId);
+        }
       }
     }
     return {
       ...this.#summary(task),
-      closedTabs: toClose,
-      message: toClose.length
-        ? `Task ended; closed ${toClose.length} tab(s).`
+      closedTabs,
+      message: closedTabs.length
+        ? `Task ended; closed ${closedTabs.length} tab(s).`
         : "Task ended; no open task tabs to close.",
     };
   }
