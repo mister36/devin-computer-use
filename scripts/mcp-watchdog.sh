@@ -4,7 +4,20 @@
 # if it fails to respond for ~60s (4 consecutive failures at 15s intervals).
 set -uo pipefail
 
-HEALTH_URL="${MCP_HEALTH_URL:-http://127.0.0.1:18801/healthz}"
+ENV_FILE="${MCP_ENV_FILE:-$HOME/.config/devin-computer-use/env}"
+if [ -f "$ENV_FILE" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+  set +a
+fi
+
+MCP_HOST_RESOLVED="${MCP_HOST:-127.0.0.1}"
+if [ "$MCP_HOST_RESOLVED" = "0.0.0.0" ] || [ "$MCP_HOST_RESOLVED" = "::" ]; then
+  MCP_HOST_RESOLVED="127.0.0.1"
+fi
+MCP_PORT_RESOLVED="${MCP_PORT:-18801}"
+HEALTH_URL="${MCP_HEALTH_URL:-http://${MCP_HOST_RESOLVED}:${MCP_PORT_RESOLVED}/healthz}"
 TARGET_LABEL="${MCP_TARGET_LABEL:-ai.devin.computer-use-mcp}"
 TARGET_PLIST="${MCP_TARGET_PLIST:-$HOME/Library/LaunchAgents/$TARGET_LABEL.plist}"
 INTERVAL_SECS="${WATCHDOG_INTERVAL_SECS:-15}"
