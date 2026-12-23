@@ -167,6 +167,32 @@ const EXTENSION_RELOAD_FILES = new Set([
   "src/browser-protocol.mjs",
 ]);
 
+const extensionReloadPendingPath = (dir) => path.join(dir, ".git", "dcu-extension-reload-pending");
+
+export function markExtensionReloadPending(dir, fsImpl = fs) {
+  try {
+    fsImpl.writeFileSync(extensionReloadPendingPath(dir), `${Date.now()}\n`);
+  } catch (err) {
+    console.error(`deploy: could not write extension reload marker: ${err.message}`);
+  }
+}
+
+export function hasPendingExtensionReload(dir, fsImpl = fs) {
+  try {
+    return fsImpl.existsSync(extensionReloadPendingPath(dir));
+  } catch {
+    return false;
+  }
+}
+
+export function clearExtensionReloadPending(dir, fsImpl = fs) {
+  try {
+    fsImpl.rmSync(extensionReloadPendingPath(dir), { force: true });
+  } catch {
+    // ignore
+  }
+}
+
 export function extensionReloadNeeded(changedFiles) {
   if (!Array.isArray(changedFiles)) {
     return false;
@@ -200,14 +226,6 @@ async function deployFromOriginMain({ reloadExtension = false } = {}) {
     await git(["reset", "--hard", "origin/main"]);
     const head = (await git(["rev-parse", "HEAD"])).stdout.trim();
     const updated = head !== previousHead;
-    if (installNeeded({ repoDir, updated })) {
-      await execFileAsync("npm", ["ci"], { cwd: repoDir, env: deployEnv, timeout: 120000 });
-      try {
-        fs.writeFileSync(installStampPath(repoDir), `${lockfileHash(repoDir)}\n`);
-      } catch (err) {
-        console.error(`deploy: could not write install stamp: ${err.message}`);
-      }
-    }
     let changedFiles = [];
     if (updated) {
       try {
@@ -216,13 +234,28 @@ async function deployFromOriginMain({ reloadExtension = false } = {}) {
       } catch (err) {
         console.error(`deploy: could not inspect changed files: ${err.message}`);
       }
+      if (extensionReloadNeeded(changedFiles)) {
+        markExtensionReloadPending(repoDir);
+      }
     }
-    const shouldReloadExtension = reloadExtension || extensionReloadNeeded(changedFiles);
+    if (installNeeded({ repoDir, updated })) {
+      await execFileAsync("npm", ["ci"], { cwd: repoDir, env: deployEnv, timeout: 120000 });
+      try {
+        fs.writeFileSync(installStampPath(repoDir), `${lockfileHash(repoDir)}\n`);
+      } catch (err) {
+        console.error(`deploy: could not write install stamp: ${err.message}`);
+      }
+    }
+    const shouldReloadExtension = reloadExtension
+      || extensionReloadNeeded(changedFiles)
+      || hasPendingExtensionReload(repoDir);
     const result = { ok: true, previousHead, head, updated, extensionReloaded: false, restarting: true };
     if (shouldReloadExtension) {
       const ext = await requestExtensionReload(browserClient);
       result.extensionReloaded = ext.reloaded;
-      if (!ext.reloaded && ext.error) {
+      if (ext.reloaded) {
+        clearExtensionReloadPending(repoDir);
+      } else if (ext.error) {
         result.extensionReloadError = ext.error;
       }
     }
@@ -267,6 +300,9 @@ const httpServer = http.createServer(async (req, res) => {
         return;
       }
       const ext = await requestExtensionReload(browserClient);
+      if (ext.reloaded) {
+        clearExtensionReloadPending(repoDir);
+      }
       res.writeHead(ext.reloaded ? 200 : 503, { "content-type": "application/json" });
       res.end(JSON.stringify(
         ext.reloaded

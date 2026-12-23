@@ -6,8 +6,11 @@ import path from "node:path";
 import test from "node:test";
 
 import {
+  clearExtensionReloadPending,
   extensionReloadNeeded,
+  hasPendingExtensionReload,
   installNeeded,
+  markExtensionReloadPending,
   requestExtensionReload,
 } from "../src/http-server.mjs";
 
@@ -81,4 +84,14 @@ test("requestExtensionReload sends extension_reload and returns structured resul
   };
   const fail = await requestExtensionReload(failClient);
   assert.deepEqual(fail, { reloaded: false, error: "browser_unavailable" });
+});
+
+test("pending extension reload marker persists across failed deploys and clears on success", (t) => {
+  const dir = tempRepo(t);
+  fs.mkdirSync(path.join(dir, ".git"));
+  assert.equal(hasPendingExtensionReload(dir), false);
+  markExtensionReloadPending(dir);
+  assert.equal(hasPendingExtensionReload(dir), true);
+  clearExtensionReloadPending(dir);
+  assert.equal(hasPendingExtensionReload(dir), false);
 });
