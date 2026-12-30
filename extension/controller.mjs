@@ -440,7 +440,27 @@ export function pageFillField(spec) {
   const tag = (el.tagName || "").toUpperCase();
   const type = (el.type || "").toLowerCase();
 
-  if (tag === "INPUT" && (type === "checkbox" || type === "radio")) {
+  if (tag === "INPUT" && type === "file") {
+    const filePath = typeof spec.value === "string" ? spec.value.trim() : "";
+    if (!filePath || !filePath.startsWith("/")) {
+      return {
+        ok: false,
+        error: "invalid_file_path",
+        target: spec.selector || spec.name || spec.label || "",
+      };
+    }
+    const token = `devin-file-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+    el.setAttribute?.("data-devin-file-target", token);
+    return {
+      ok: true,
+      needsFileInput: true,
+      fileToken: token,
+      filePath,
+      tag,
+      type,
+      name: el.getAttribute?.("name") || null,
+    };
+  } else if (tag === "INPUT" && (type === "checkbox" || type === "radio")) {
     const desired = typeof spec.value === "boolean"
       ? spec.value
       : ["true", "1", "on", "yes"].includes(norm(spec.value));
@@ -532,6 +552,11 @@ export function pageFillField(spec) {
     type: type || null,
     name: el.getAttribute?.("name") || null,
   };
+}
+
+function pageClearFileTarget(token) {
+  const el = document.querySelector(`[data-devin-file-target="${token}"]`);
+  el?.removeAttribute("data-devin-file-target");
 }
 
 function pageClickSelector(selector) {
@@ -1647,6 +1672,29 @@ export class BrowserController {
         const code = result?.error || "page_error";
         const target = result?.target || validated[i].selector || validated[i].name || validated[i].label;
         throw new BrowserTaskError(code, `Could not fill field "${target}" (${code}).`);
+      }
+      if (result.needsFileInput) {
+        try {
+          const doc = await this.#command(task, record, "DOM.getDocument", { depth: 0 }, epoch);
+          const rootNodeId = doc?.root?.nodeId;
+          if (!rootNodeId) {
+            throw new BrowserTaskError("page_error", "Could not read document root for file input.");
+          }
+          const query = await this.#command(task, record, "DOM.querySelector", {
+            nodeId: rootNodeId,
+            selector: `[data-devin-file-target="${result.fileToken}"]`,
+          }, epoch);
+          if (!query?.nodeId) {
+            const target = validated[i].selector || validated[i].name || validated[i].label;
+            throw new BrowserTaskError("field_not_found", `Could not locate file input "${target}".`);
+          }
+          await this.#command(task, record, "DOM.setFileInputFiles", {
+            nodeId: query.nodeId,
+            files: [result.filePath],
+          }, epoch);
+        } finally {
+          await this.#evaluate(task, record, pageClearFileTarget, [result.fileToken]).catch(() => {});
+        }
       }
       filled.push({
         target: validated[i].selector || validated[i].name || validated[i].label,
