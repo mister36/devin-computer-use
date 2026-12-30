@@ -219,7 +219,7 @@ export function createBrowserTools(client) {
     },
     {
       name: "browser_form_fill",
-      description: "Fill one or more form fields (inputs, textareas, selects, checkboxes, contenteditable) by CSS selector, "
+      description: "Fill one or more form fields (inputs, file inputs via absolute local path, textareas, selects, checkboxes, contenteditable) by CSS selector, "
         + "name, or label in one call with human-like jitter between fields, optionally submitting. "
         + `Ask the user before submitting forms that send, post, purchase or delete. ${APPROVAL_NOTE}`,
       inputSchema: {

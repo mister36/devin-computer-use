@@ -1480,3 +1480,90 @@ test("browser_navigate_and_extract navigates and extracts in one call without sc
     taskId, tabId, url: "https://news.example/feed", settleMs: 99_999,
   }), "invalid_params");
 });
+
+test("browser_form_fill attaches local files to file inputs via DOM.setFileInputFiles", async () => {
+  const fx = fakeChrome();
+  const originalSend = fx.chrome.debugger.sendCommand;
+  fx.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Runtime.evaluate" && params.expression.includes("pageFillField")) {
+      fx.sent.push({ tabId: target.tabId, method, params });
+      return {
+        result: {
+          value: {
+            ok: true,
+            needsFileInput: true,
+            fileToken: "devin-file-abc123",
+            filePath: "/tmp/chart.png",
+            tag: "INPUT",
+            type: "file",
+            name: "media",
+          },
+        },
+      };
+    }
+    if (method === "Runtime.evaluate" && params.expression.includes("pageClearFileTarget")) {
+      fx.sent.push({ tabId: target.tabId, method, params });
+      return { result: { value: undefined } };
+    }
+    if (method === "DOM.getDocument") {
+      fx.sent.push({ tabId: target.tabId, method, params });
+      return { root: { nodeId: 1 } };
+    }
+    if (method === "DOM.querySelector") {
+      fx.sent.push({ tabId: target.tabId, method, params });
+      return { nodeId: 42 };
+    }
+    if (method === "DOM.setFileInputFiles") {
+      fx.sent.push({ tabId: target.tabId, method, params });
+      return {};
+    }
+    return originalSend(target, method, params);
+  };
+  const controller = new BrowserController(fx.chrome, { sleep: async () => {} });
+  const { taskId, tabId } = await activeTask(controller);
+  fx.sent.length = 0;
+
+  const result = await controller.request(SESSION_A, "browser_form_fill", {
+    taskId,
+    tabId,
+    observe: false,
+    minDelayMs: 0,
+    maxDelayMs: 0,
+    fields: [{ selector: 'input[type="file"]', value: "/tmp/chart.png" }],
+  });
+  assert.deepEqual(result.filled, [{ target: 'input[type="file"]', tag: "INPUT", type: "file", name: "media" }]);
+  const queryCall = fx.sent.find((c) => c.method === "DOM.querySelector");
+  assert.deepEqual(queryCall?.params, { nodeId: 1, selector: '[data-devin-file-target="devin-file-abc123"]' });
+  const setFilesCall = fx.sent.find((c) => c.method === "DOM.setFileInputFiles");
+  assert.deepEqual(setFilesCall?.params, { nodeId: 42, files: ["/tmp/chart.png"] });
+  assert.ok(fx.sent.some((c) => c.method === "Runtime.evaluate" && c.params.expression.includes("pageClearFileTarget")));
+});
+
+test("pageFillField marks file inputs for CDP upload and rejects relative paths", () => {
+  const attrs = { name: "media" };
+  const fileInput = {
+    tagName: "INPUT",
+    type: "file",
+    focus() {},
+    scrollIntoView() {},
+    getAttribute(attr) { return attrs[attr] ?? null; },
+    setAttribute(attr, val) { attrs[attr] = val; },
+  };
+  const prevDocument = globalThis.document;
+  globalThis.document = {
+    querySelector(sel) { return sel === 'input[type="file"]' ? fileInput : null; },
+  };
+  try {
+    const ok = pageFillField({ selector: 'input[type="file"]', value: "/tmp/chart.png" });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.needsFileInput, true);
+    assert.equal(ok.filePath, "/tmp/chart.png");
+    assert.equal(ok.type, "file");
+    assert.equal(attrs["data-devin-file-target"], ok.fileToken);
+
+    const bad = pageFillField({ selector: 'input[type="file"]', value: "relative/chart.png" });
+    assert.deepEqual(bad, { ok: false, error: "invalid_file_path", target: 'input[type="file"]' });
+  } finally {
+    globalThis.document = prevDocument;
+  }
+});
